@@ -80,7 +80,13 @@ def test_asr_whisper_cpp_backend_respects_locale() -> None:
     assert res.language == "lg"
     assert res.confidence == pytest.approx(0.88)
     assert captured["language"] == "lg"
+    assert "initial_prompt" not in captured
     assert captured["dtype"] == np.float32
+
+    captured.clear()
+    engine.transcribe_array(np.zeros(1600, dtype=np.float32), locale="en")
+    assert captured["language"] == "en"
+    assert "ophthalmologist" in captured["initial_prompt"]
 
 
 @pytest.mark.asyncio
@@ -371,7 +377,7 @@ def test_voice_http_endpoints(monkeypatch) -> None:
             "enabled": True,
             "asr_backend": "whisper_cpp",
             "asr_loaded": True,
-            "asr_model": "ggml-tiny-q5_1.bin",
+            "asr_model": "ggml-base-q5_1.bin",
             "tts_backend": "piper",
             "tts_loaded": True,
             "tts_model": "en_US-lessac-medium.onnx",
@@ -413,7 +419,10 @@ def test_dockerfiles_install_voice_models_and_k8s_defines_llama_services() -> No
         assert "espeak-ng" in text, f"{df} missing espeak-ng package"
         assert "/opt/voice-models/" in text, f"{df} missing /opt/voice-models/ path"
         assert "sha256sum" in text, f"{df} missing SHA-256 verification"
-        assert "ggml-tiny-q5_1.bin" in text, f"{df} missing whisper.cpp GGML model"
+        assert "ggml-base-q5_1.bin" in text, f"{df} missing whisper.cpp GGML base model"
+        assert (
+            "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898" in text
+        ), f"{df} missing ggml-base-q5_1 SHA-256 digest"
         assert "en_US-lessac-medium.onnx" in text, f"{df} missing Piper ONNX voice"
         assert "VOICE_FIRST__ASR_BACKEND=whisper_cpp" in text, f"{df} missing ASR backend env"
 
