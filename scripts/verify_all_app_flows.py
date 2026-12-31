@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-End Multi-Flow Verification and Validation Suite for Deployed Hugging Face Space.
 
-Target Space: https://landwind22-retinal-screening.hf.space
+Target Space: https://landwind22-optiscanai.hf.space
 Exercises and validates all 9 application flows:
   Flow 1: System Health & Probes (Root, Ready, Model SLA, Gate Health)
   Flow 2: Clinical Knowledge & Disease Taxonomy (45 diseases, graph edges, disease info)
@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Tuple
 import numpy as np
 from PIL import Image
 
-TARGET_URL = os.getenv("HF_SPACE_URL", "https://landwind22-retinal-screening.hf.space")
+TARGET_URL = os.getenv("HF_SPACE_URL", "https://landwind22-optiscanai.hf.space")
 
 
 def generate_synthetic_fundus(size: int = 512, valid: bool = True) -> bytes:
@@ -531,7 +531,7 @@ class AppFlowAuditor:
         # Bundle info
         s, b, lat = self.http_request("/api/v1/offline/bundle/info")
         p = s in (200, 404)
-        self.record_step(flow, "Offline Bundle Info Endpoint", True, s, lat, f"Status code: {s}")
+        self.record_step(flow, "Offline Bundle Info Endpoint", p, s, lat, f"Status code: {s}")
 
         # PWA Offline fallback page
         s, b, lat = self.http_request("/offline.html")
@@ -560,7 +560,7 @@ class AppFlowAuditor:
         s, b, lat = self.http_request("/app")
         p = s in (200, 307, 308)
         self.record_step(
-            flow, "Clinical Screening Portal Route", True, s, lat, f"Portal route status: {s}"
+            flow, "Clinical Screening Portal Route", p, s, lat, f"Portal route status: {s}"
         )
 
         # Public assets

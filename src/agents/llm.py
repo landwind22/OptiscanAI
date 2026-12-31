@@ -1,8 +1,8 @@
-"""LLM layer for RetinalAI agents: local quantized GGUF (llama.cpp) + deterministic fallback.
+"""LLM layer for RetinalAI agents: local quantized GGUF (llama.cpp / Ollama) + deterministic fallback.
 
 Provider chain:
     - When ``LOCAL_LLM__ENABLED=true`` and ``LOCAL_LLM__BASE_URL`` is set:
-      Local GGUF (llama.cpp OpenAI-compatible API) -> Deterministic rules
+      Local GGUF (llama.cpp / Ollama OpenAI-compatible API) -> Deterministic rules
     - Otherwise:
       Deterministic rules
 """
@@ -215,52 +215,96 @@ def _health_url(openai_url: str) -> str:
     return f"{base[:-3]}/health" if base.endswith("/v1") else f"{base}/health"
 
 
+def _health_urls(openai_url: str) -> list[str]:
+    base = openai_url.rstrip("/")
+    root = base[:-3] if base.endswith("/v1") else base
+    candidates = [f"{root}/health", f"{root}/v1/models", f"{root}/api/tags"]
+    return list(dict.fromkeys(candidates))
+
+
+def _model_present_in_payload(url: str, payload: Any, model: str) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    accepted = {model, f"{model}:latest"}
+    if url.endswith("/v1/models"):
+        entries = payload.get("data")
+        if not isinstance(entries, list):
+            return False
+        return any(isinstance(e, dict) and e.get("id") in accepted for e in entries)
+    if url.endswith("/api/tags"):
+        entries = payload.get("models")
+        if not isinstance(entries, list):
+            return False
+        return any(isinstance(e, dict) and e.get("name") in accepted for e in entries)
+    return True
+
+
+async def _probe_server_health(openai_url: str, model: str, timeout_s: float) -> dict[str, Any]:
+    last_status: int | None = None
+    last_error: str | None = None
+    deadline = time.monotonic() + max(0.1, float(timeout_s))
+    try:
+        async with httpx.AsyncClient(timeout=timeout_s) as client:
+            for url in _health_urls(openai_url):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    last_error = "TimeoutException"
+                    break
+                try:
+                    resp = await client.get(url, timeout=remaining)
+                    last_status = resp.status_code
+                    if resp.status_code == 200:
+                        if url.endswith("/health"):
+                            return {
+                                "enabled": True,
+                                "reachable": True,
+                                "status_code": 200,
+                                "model": model,
+                                "base_url": openai_url,
+                            }
+                        try:
+                            payload = resp.json()
+                        except ValueError:
+                            last_error = "invalid_json"
+                            continue
+                        if _model_present_in_payload(url, payload, model):
+                            return {
+                                "enabled": True,
+                                "reachable": True,
+                                "status_code": 200,
+                                "model": model,
+                                "base_url": openai_url,
+                            }
+                        last_error = "model_not_loaded"
+                except Exception as exc:
+                    last_error = type(exc).__name__
+    except Exception as exc:
+        last_error = type(exc).__name__
+    result: dict[str, Any] = {
+        "enabled": True,
+        "reachable": False,
+        "model": model,
+        "base_url": openai_url,
+    }
+    if last_status is not None:
+        result["status_code"] = last_status
+    if last_error is not None:
+        result["error"] = last_error
+    return result
+
+
 async def check_local_llm_health(timeout_s: float = 2.0) -> dict[str, Any]:
     cfg = _cfg().local_llm
     if not _local_enabled():
         return {"enabled": False, "reachable": False, "model": cfg.model}
-    try:
-        async with httpx.AsyncClient(timeout=timeout_s) as client:
-            resp = await client.get(_health_url(cfg.base_url))
-            return {
-                "enabled": True,
-                "reachable": resp.status_code == 200,
-                "status_code": resp.status_code,
-                "model": cfg.model,
-                "base_url": cfg.base_url,
-            }
-    except Exception as exc:
-        return {
-            "enabled": True,
-            "reachable": False,
-            "model": cfg.model,
-            "base_url": cfg.base_url,
-            "error": type(exc).__name__,
-        }
+    return await _probe_server_health(cfg.base_url, cfg.model, timeout_s)
 
 
 async def check_embedding_health(timeout_s: float = 2.0) -> dict[str, Any]:
     cfg = _cfg().local_llm
     if not (cfg.enabled and cfg.embedding_url.strip()):
         return {"enabled": False, "reachable": False, "model": cfg.embedding_model}
-    try:
-        async with httpx.AsyncClient(timeout=timeout_s) as client:
-            resp = await client.get(_health_url(cfg.embedding_url))
-            return {
-                "enabled": True,
-                "reachable": resp.status_code == 200,
-                "status_code": resp.status_code,
-                "model": cfg.embedding_model,
-                "base_url": cfg.embedding_url,
-            }
-    except Exception as exc:
-        return {
-            "enabled": True,
-            "reachable": False,
-            "model": cfg.embedding_model,
-            "base_url": cfg.embedding_url,
-            "error": type(exc).__name__,
-        }
+    return await _probe_server_health(cfg.embedding_url, cfg.embedding_model, timeout_s)
 
 
 def get_runtime_status() -> dict[str, Any]:
@@ -399,6 +443,7 @@ async def _invoke_local_gguf(
     }
     if cfg.disable_thinking:
         payload["chat_template_kwargs"] = {"enable_thinking": False}
+        payload["reasoning_effort"] = "none"
     if tools:
         payload["tools"] = _to_openai_tools(tools)
 

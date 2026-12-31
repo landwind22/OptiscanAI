@@ -106,6 +106,7 @@ async def test_local_gguf_invoke_disables_thinking_caches_and_strips_think(
     assert res1["text"] == "DR detected (88%). Refer urgently."
     assert captured["path"] == "/chat/completions"
     assert captured["payload"]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert captured["payload"]["reasoning_effort"] == "none"
     assert res2.get("cached") is True
     assert calls == 1
 
@@ -206,7 +207,9 @@ def test_no_cloud_model_api_keys_in_docker_k8s_ci_or_pyproject():
         "deploy/Dockerfile.cpu",
         "deploy/Dockerfile.hf",
         "deploy/docker-compose.yml",
+        "deploy/podman-compose.yml",
         "deploy/supervisord.conf",
+        "scripts/container/ollama-bootstrap.sh",
         "k8s/base/backend-deployment.yaml",
         ".github/workflows/docker-publish.yml",
         ".github/workflows/deploy-hf-spaces.yml",
@@ -215,6 +218,7 @@ def test_no_cloud_model_api_keys_in_docker_k8s_ci_or_pyproject():
         "requirements.txt",
         ".env.example",
         "docs/24-environment-variables.md",
+        "docs/25-ci-cd-pipeline.md",
     ]
     forbidden = (
         "GEMINI_API_KEY",
@@ -787,3 +791,171 @@ def test_voice_pipeline_isolates_buffers_and_preserves_vad_sensitivity():
         assert len(p2.asr._audio_buffer) == 0
     finally:
         vp._global_vad = old_vad
+
+
+@pytest.mark.asyncio
+async def test_llm_health_probes_fall_back_to_v1_models_for_ollama(isolated_llm_cfg, monkeypatch):
+    monkeypatch.setattr(isolated_llm_cfg.local_llm, "enabled", True)
+    monkeypatch.setattr(isolated_llm_cfg.local_llm, "base_url", "http://127.0.0.1:11434/v1")
+    monkeypatch.setattr(isolated_llm_cfg.local_llm, "model", "optiscan-chat")
+    monkeypatch.setattr(isolated_llm_cfg.local_llm, "embedding_url", "http://127.0.0.1:11434/v1")
+    monkeypatch.setattr(isolated_llm_cfg.local_llm, "embedding_model", "optiscan-embed")
+
+    seen_urls: list[str] = []
+    empty_mode = False
+
+    class FakeResp:
+        def __init__(self, status_code: int, payload=None):
+            self.status_code = status_code
+            self._payload = payload or {}
+
+        def json(self):
+            return self._payload
+
+    class FakeAsyncClient:
+        def __init__(self, timeout=2.0):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url: str, timeout=None):
+            seen_urls.append(url)
+            if url.endswith("/health"):
+                return FakeResp(404)
+            if empty_mode:
+                return FakeResp(200, {"data": [], "models": []})
+            if url.endswith("/v1/models"):
+                return FakeResp(200, {"data": [{"id": "optiscan-chat:latest"}]})
+            return FakeResp(200, {"models": [{"name": "optiscan-embed:latest"}]})
+
+    monkeypatch.setattr(llm.httpx, "AsyncClient", FakeAsyncClient)
+
+    chat_h = await llm.check_local_llm_health()
+    embed_h = await llm.check_embedding_health()
+    assert chat_h["reachable"] is True
+    assert embed_h["reachable"] is True
+    assert "http://127.0.0.1:11434/health" in seen_urls
+    assert "http://127.0.0.1:11434/v1/models" in seen_urls
+    assert "http://127.0.0.1:11434/api/tags" in seen_urls
+
+    empty_mode = True
+    empty_h = await llm.check_local_llm_health()
+    assert empty_h["reachable"] is False
+    assert empty_h["error"] == "model_not_loaded"
+
+
+def test_offline_rag_detects_ollama_when_health_returns_404(tmp_path: Path, monkeypatch):
+    passages = [
+        {"id": "p1", "text": "Diabetic retinopathy urgent referral", "metadata": {"code": "DR"}},
+        {"id": "p2", "text": "Benign drusen observation", "metadata": {"code": "PLQ"}},
+    ]
+    mat = np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32)
+    (tmp_path / "passages.json").write_text(json.dumps(passages))
+    np.save(str(tmp_path / "embeddings.npy"), mat)
+    (tmp_path / "bundle_meta.json").write_text(json.dumps({"version": "1.0.0"}))
+
+    monkeypatch.setattr(settings.local_llm, "enabled", True)
+    monkeypatch.setattr(settings.local_llm, "embedding_url", "http://127.0.0.1:11434")
+    monkeypatch.setattr(settings.local_llm, "embedding_model", "optiscan-embed")
+
+    class ProbeResp:
+        def __init__(self, status_code: int, payload=None):
+            self.status_code = status_code
+            self._payload = payload or {}
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def json(self):
+            return self._payload
+
+    import backend.app.offline_rag as offline_rag_mod
+
+    fake_client = MagicMock()
+    fake_client.is_closed = False
+    fake_client.post.return_value = ProbeResp(200, {"data": [{"embedding": [0.98, 0.05]}]})
+    fake_httpx = MagicMock()
+    fake_httpx.get.side_effect = lambda url, timeout=2.0: ProbeResp(
+        404 if url.endswith("/health") else 200
+    )
+    fake_httpx.Client.return_value = fake_client
+    monkeypatch.setattr(offline_rag_mod, "_httpx", fake_httpx)
+
+    pipeline = OfflineRAGPipeline(index_dir=str(tmp_path), similarity_threshold=0.2, cache_size=2)
+    status = pipeline.get_pipeline_status()
+    assert status["loaded"] is True
+    assert status["embedder_type"] == "ollama"
+
+    results = pipeline.search("diabetic retinopathy", top_k=1)
+    assert len(results) == 1
+    assert results[0].passage_id == "p1"
+    assert fake_client.post.call_args.args[0] == "http://127.0.0.1:11434/v1/embeddings"
+
+
+def test_ollama_podman_and_hf_space_configuration_invariants():
+    root = Path(__file__).resolve().parents[1]
+    assert "https://landwind22-optiscanai.hf.space" in settings.cors_origins
+    assert "https://landwind22-ura-efris.hf.space" in settings.cors_origins
+
+    df_hf = (root / "deploy/Dockerfile.hf").read_text(encoding="utf-8")
+    for token in (
+        "FROM ollama/ollama:0.40.26 AS ollama-cpu",
+        "rm -rf /usr/lib/ollama/cuda* /usr/lib/ollama/rocm* /usr/lib/ollama/vulkan* /usr/lib/ollama/mlx*",
+        "libopenblas0",
+        "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897",
+        "aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173",
+        "HOME=/tmp/ollama-build-home",
+        'HOME="/tmp/ollama-home"',
+        "OLLAMA_FLASH_ATTENTION=1",
+        "OLLAMA_KV_CACHE_TYPE=q8_0",
+        "OLLAMA_NUM_PARALLEL=1",
+        "LOCAL_LLM__ENABLED=true",
+        "OFFLINE_RAG__ENABLED=true",
+        "LOCAL_LLM__MODEL=optiscan-chat",
+        "LOCAL_LLM__EMBEDDING_MODEL=optiscan-embed",
+        "--start-period=120s",
+    ):
+        assert token in df_hf, f"Missing {token!r} in deploy/Dockerfile.hf"
+
+    compose = (root / "deploy/podman-compose.yml").read_text(encoding="utf-8")
+    assert "\nversion:" not in compose and not compose.startswith("version:")
+    for token in (
+        "docker.io/ollama/ollama:0.40.26",
+        'OLLAMA_FLASH_ATTENTION: "1"',
+        "OLLAMA_KV_CACHE_TYPE: q8_0",
+        'OLLAMA_NUM_PARALLEL: "1"',
+        "OLLAMA_MODELS: /root/.ollama/models",
+        "./ollama:/opt/ollama:ro,z",
+        "ollama-gguf:/tmp/gguf:Z",
+        "no-new-privileges:true",
+    ):
+        assert token in compose, f"Missing {token!r} in deploy/podman-compose.yml"
+    assert "/opt/ollama/gguf" not in compose
+
+    mf_chat = (root / "deploy/ollama/Modelfile.chat").read_text(encoding="utf-8")
+    mf_embed = (root / "deploy/ollama/Modelfile.embed").read_text(encoding="utf-8")
+    assert "Qwen3-1.7B-Q4_K_M.gguf" in mf_chat and "PARAMETER num_ctx 4096" in mf_chat
+    assert "bge-m3-q8_0.gguf" in mf_embed and "PARAMETER num_ctx 2048" in mf_embed
+
+    bootstrap = (root / "scripts/container/ollama-bootstrap.sh").read_text(encoding="utf-8")
+    for token in (
+        "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897",
+        "aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173",
+        "sha256sum -c -",
+        ".bootstrap.lock",
+        'exec env OLLAMA_HOST="$OLLAMA_BIND_HOST" /usr/bin/ollama serve',
+    ):
+        assert token in bootstrap, f"Missing {token!r} in scripts/container/ollama-bootstrap.sh"
+
+    wf = (root / ".github/workflows/deploy-hf-spaces.yml").read_text(encoding="utf-8")
+    assert "HF_SPACE: landwind22/optiscanai" in wf
+    assert "--exclude='/data'" in wf
+    assert "--exclude='*.egg-info'" in wf
+    assert "b3642843993da60258b0960a0ee5b9e3479361f43d827cc9bc602a49852d5399" in wf
+    assert "weights/fundus_gate.pth" in wf
+    assert "permissions:\n  contents: read" in wf

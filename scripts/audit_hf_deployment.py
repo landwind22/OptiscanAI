@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Comprehensive Live Regression Testing and Audit Suite for Deployed Hugging Face Space.
 
-Target Space: https://landwind22-retinal-screening.hf.space
+Target Space: https://landwind22-optiscanai.hf.space
 Validates and justifies production readiness across:
 1. Health and Readiness probes
 2. Platform & Model Service metadata
@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Tuple
 import numpy as np
 from PIL import Image
 
-DEFAULT_SPACE_URL = os.getenv("HF_SPACE_URL", "https://landwind22-retinal-screening.hf.space")
+DEFAULT_SPACE_URL = os.getenv("HF_SPACE_URL", "https://landwind22-optiscanai.hf.space")
 
 
 def make_synthetic_fundus(size: int = 512, valid: bool = True) -> bytes:
@@ -161,17 +161,35 @@ class RegressionTester:
     def test_health_probes(self):
         print("\n--- 1. Health and Readiness Probes ---")
         probes = [
-            ("/health", "Root Health Liveness", lambda b: b.get("status") == "healthy"),
-            ("/health/ready", "Application Readiness Probe", lambda b: b.get("status") == "ready"),
+            (
+                "/health",
+                "Root Health Liveness",
+                lambda b: isinstance(b, dict) and b.get("status") == "healthy",
+            ),
+            (
+                "/health/ready",
+                "Application Readiness Probe",
+                lambda b: isinstance(b, dict) and b.get("status") == "ready",
+            ),
             (
                 "/health/model",
                 "Vision Model Health Status",
-                lambda b: b.get("sla_compliant") is True,
+                lambda b: isinstance(b, dict) and b.get("sla_compliant") is True,
             ),
             (
                 "/health/gate",
                 "Fundus Gate v2 Model Status",
-                lambda b: b.get("alert_active") is False,
+                lambda b: isinstance(b, dict) and b.get("alert_active") is False,
+            ),
+            (
+                "/api/v1/system/info",
+                "Ollama LLM & Offline RAG Readiness",
+                lambda b: (
+                    isinstance(b, dict)
+                    and b.get("local_llm", {}).get("reachable") is True
+                    and b.get("local_llm", {}).get("embedding_reachable") is True
+                    and b.get("offline_rag", {}).get("loaded") is True
+                ),
             ),
         ]
         for path, name, validator in probes:

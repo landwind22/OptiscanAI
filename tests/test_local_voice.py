@@ -323,6 +323,9 @@ def test_offline_rag_reset_instance_closes_http_client() -> None:
     fake_client = MagicMock()
     fake_pipeline = OfflineRAGPipeline.__new__(OfflineRAGPipeline)
     fake_pipeline._http_client_lock = threading.Lock()
+    fake_pipeline._reload_lock = threading.Lock()
+    fake_pipeline._metrics_lock = threading.Lock()
+    fake_pipeline._cache = {}
     fake_pipeline._http_client = fake_client
     fake_pipeline._index = None
     fake_pipeline._embeddings = None

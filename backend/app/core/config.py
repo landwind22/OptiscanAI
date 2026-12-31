@@ -417,7 +417,7 @@ class PrivacySettings(BaseModel):
 
 
 class LocalLLMSettings(BaseModel):
-    """Local OpenAI-compatible GGUF server (llama.cpp) for reasoning and embeddings."""
+    """Local OpenAI-compatible GGUF server (llama.cpp or Ollama) for reasoning and embeddings."""
 
     enabled: bool = False
     base_url: str = "http://127.0.0.1:18081/v1"
@@ -472,6 +472,8 @@ class Settings(BaseSettings):
         "http://www.optiscan.makstartup.com",
         "http://optiscan.makstartup.com",
         # Legacy & HF Spaces
+        "https://landwind22-optiscanai.hf.space",
+        "https://landwind22-ura-efris.hf.space",
         "https://landwind22-retinal-screening.hf.space",
         "https://mpairwe49-retinal-screening.hf.space",
         "https://huggingface.co",

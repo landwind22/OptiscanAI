@@ -14,8 +14,11 @@ proxy / process manager configs. Grouped here to keep the repo root clean.
 | --- | --- |
 | `Dockerfile` | Production GPU image (CUDA 12.4, full stack via supervisord) |
 | `Dockerfile.cpu` | CPU-only image (Crane Cloud, generic clouds) |
-| `Dockerfile.hf` | Hugging Face Spaces image (port 7860, CPU, embedded Postgres) |
-| `docker-compose.yml` | Base stack: Postgres sidecar + GPU `api` (+ `cpu`/`hf` profiles); pins `name: optiscan` |
+| `Dockerfile.hf` | Hugging Face Spaces image (port 7860, CPU, embedded Ollama GGUFs + Postgres) |
+| `docker-compose.yml` | Base stack: Postgres sidecar + GPU `api` (+ `cpu`/`hf`/`local-llm` profiles); pins `name: optiscan` |
+| `podman-compose.yml` | Rootless OCI Compose Spec stack (`postgres` + `ollama` + `ollama-init` + `optiscan-cpu`, requires `JWT_SECRET`, plus `hf` parity profile) |
+| `ollama/Modelfile.chat`, `ollama/Modelfile.embed` | Ollama GGUF Modelfiles (`Qwen3-1.7B-Q4_K_M` + `bge-m3-q8_0`) tuned for CPU RAM/latency |
+| `quadlet/` | Podman 5 rootless systemd Quadlet units (`optiscan.network`, `optiscan-ollama.container`, `optiscan-hf.container`) |
 | `docker-compose.otel.yml` | Overlay — OpenTelemetry Collector + Jaeger + Prometheus |
 | `docker-compose.mlflow.yml` | Overlay — MLflow tracking server |
 | `docker-compose.2026.yml` | Overlay — full stack (Ray Serve, Kafka, observability) |
@@ -34,6 +37,10 @@ docker compose -f deploy/docker-compose.yml up -d
 docker compose -f deploy/docker-compose.yml --profile local-llm up -d
 docker compose -f deploy/docker-compose.yml --profile cpu --profile local-llm up -d
 docker compose -f deploy/docker-compose.yml --profile hf up --build
+
+# Podman Compose (rootless OCI stack with Ollama CPU GGUFs)
+podman-compose -f deploy/podman-compose.yml up -d
+podman-compose -f deploy/podman-compose.yml --profile hf up --build
 
 # Phase stacks (see Makefile: make up-phase1 / up-phase2 / up-full)
 docker compose -f deploy/docker-compose.yml \
