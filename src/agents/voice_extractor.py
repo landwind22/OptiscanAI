@@ -1,7 +1,7 @@
 """Voice history extractor for multimodal screening.
 
 Parses voice transcripts to extract structured clinical data:
-symptoms, duration, known conditions, medications. Uses Gemini
+symptoms, duration, known conditions, medications. Uses local GGUF
 for structured extraction with regex-based keyword fallback.
 """
 

@@ -19,8 +19,8 @@ proxy / process manager configs. Grouped here to keep the repo root clean.
 | `docker-compose.otel.yml` | Overlay — OpenTelemetry Collector + Jaeger + Prometheus |
 | `docker-compose.mlflow.yml` | Overlay — MLflow tracking server |
 | `docker-compose.2026.yml` | Overlay — full stack (Ray Serve, Kafka, observability) |
-| `nginx.conf` | Reverse proxy (nginx → uvicorn + Next.js); used by `Dockerfile.hf` |
-| `supervisord.conf` | Process manager (backend + frontend + nginx); used by `Dockerfile.hf` |
+| `nginx.conf` | Standalone reverse proxy config (nginx → uvicorn + Next.js) |
+| `supervisord.conf` | Standalone process manager config (backend + frontend + nginx) |
 
 ## Usage (run from the repo root)
 
@@ -29,10 +29,11 @@ proxy / process manager configs. Grouped here to keep the repo root clean.
 docker build -f deploy/Dockerfile     -t optiscan-ai:latest .   # GPU
 docker build -f deploy/Dockerfile.cpu -t optiscan-ai:cpu    .   # CPU
 
-# Compose (single-file or with overlays)
+# Compose (single-file or with profiles/overlays)
 docker compose -f deploy/docker-compose.yml up -d
-docker compose -f deploy/docker-compose.yml --profile cpu up -d
-docker compose -f deploy/docker-compose.yml --profile hf  up --build
+docker compose -f deploy/docker-compose.yml --profile local-llm up -d
+docker compose -f deploy/docker-compose.yml --profile cpu --profile local-llm up -d
+docker compose -f deploy/docker-compose.yml --profile hf up --build
 
 # Phase stacks (see Makefile: make up-phase1 / up-phase2 / up-full)
 docker compose -f deploy/docker-compose.yml \

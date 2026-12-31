@@ -84,7 +84,6 @@ async def system_info():
         },
         "local_llm": {
             "enabled": settings.local_llm.enabled,
-            "prefer_local": settings.local_llm.prefer_local,
             "active_provider": llm_runtime["active_provider"],
             "active_model": llm_runtime["active_model"],
             "reachable": bool(local_health.get("reachable")),

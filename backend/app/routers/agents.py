@@ -180,7 +180,7 @@ async def graph_info():
 
     local_health = await llm.check_local_llm_health()
     return {
-        "framework": "LangGraph + Local GGUF / Gemini",
+        "framework": "LangGraph + Local GGUF (llama.cpp)",
         "graph_nodes": [
             "classify",
             "extract_history",

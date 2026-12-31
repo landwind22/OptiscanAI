@@ -121,8 +121,11 @@ const SECTIONS: LegalSection[] = [
           <li><strong>MTN MoMo, Airtel Money, Flutterwave</strong> — mobile-money billing</li>
           <li><strong>Africa&apos;s Talking</strong> — SMS referral delivery (Health System tier)</li>
           <li><strong>Crane Cloud</strong> — primary cloud hosting (Uganda)</li>
-          <li><strong>Google (Gemini API)</strong> — agentic-AI reasoning (Practice tier and above, opt-in)</li>
         </ul>
+        <p>
+          Clinical AI reasoning, embeddings, and triage run via local quantized GGUF models or
+          deterministic rules with zero external LLM API calls.
+        </p>
         <p>
           We will give 30 days&apos; notice on this page before adding any new sub-processor that
           handles PHI.

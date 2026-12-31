@@ -1,8 +1,8 @@
-"""LangGraph + Gemini integration for RetinalAI clinical screening.
+"""LangGraph + Local GGUF (llama.cpp) integration for RetinalAI clinical screening.
 
 Architecture:
     LangGraph StateGraph manages the workflow (state, branching, cycles)
-    Gemini provides reasoning at decision nodes (triage, reporting)
+    Local GGUF provides reasoning at decision nodes (triage, reporting)
     Deterministic tools handle the compute (inference, GradCAM, drift detection)
 
 The graph has 6 nodes:
@@ -103,7 +103,7 @@ async def extract_history_node(state: ScreeningState) -> dict:
 
     Parses voice history (if present) to extract symptoms, conditions,
     medications, and risk factors for multimodal fusion. Uses
-    VoiceHistoryExtractor with Gemini or regex fallback.
+    VoiceHistoryExtractor with local GGUF or regex fallback.
     """
     transcript = state.get("voice_transcript", "")
     demographics = state.get("patient_demographics", {})
@@ -152,8 +152,7 @@ async def triage_node(state: ScreeningState) -> dict:
        5-fold CV, and out-of-sample on 160 unseen images), at sub-millisecond
        cost and with no network call. Sight-threatening codes escalate through a
        deterministic override rather than through the model.
-    2. The external LLM, if the head is disabled/unavailable and a provider is
-       configured.
+    2. The local LLM, if the head is disabled/unavailable and enabled.
     3. Deterministic rules.
 
     Disable the head with ``TRIAGE_MODEL_ENABLED=false``; point it elsewhere with
@@ -344,7 +343,7 @@ async def review_node(state: ScreeningState) -> dict:
 async def report_node(state: ScreeningState) -> dict:
     """Node 6: Generate final clinical screening report.
 
-    Gemini generates a natural-language clinical summary when available.
+    Local GGUF generates a natural-language clinical summary when available.
     Falls back to a structured template otherwise.
     """
     predictions = state.get("predictions", [])

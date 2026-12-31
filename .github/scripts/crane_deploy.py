@@ -1,32 +1,22 @@
 #!/usr/bin/env python3
-"""Deploy OptiscanAI images to Crane Cloud and assert the managed-DB env vars.
+"""Deploy OptiscanAI images to Crane Cloud and assert managed-DB / local-LLM env vars.
 
-Everything is read from the environment (set by the CI workflow from GitHub
-secrets) so no credential is ever written to argv or committed to the repo:
+Everything is read from the environment (set by the CI workflow):
 
-  CRANE_CLOUD_API   Crane Cloud API base (default https://api.cranecloud.io)
-  CRANE_EMAIL       login email (lowercase)
-  CRANE_PASSWORD    login password
-  CRANE_CPU_APP_ID  CPU app id on RENU            (optional)
-  CRANE_GPU_APP_ID  GPU app id                    (optional)
-  CPU_TAG / GPU_TAG SHA-pinned image refs to roll out
-  DATABASE_URL      full asyncpg DSN for the managed Postgres — carries the
-                    DB password
-  GEMINI_API_KEY    Google AI Studio key for the agentic-AI layer  (optional)
-  GEMINI_MODEL      Gemini model pin, default gemini-3.7-flash     (optional)
-  SUNBIRD__API_TOKEN           Sunbird AI cloud voice token        (optional)
-  SUNBIRD__FALLBACK_API_TOKEN  second Sunbird account for failover (optional)
-  SUNBIRD__ENABLED             "true"/"false" override             (optional)
-  SUNBIRD__USERNAME            account handle, informational only  (optional)
-  SUNBIRD__FALLBACK_USERNAME   second account handle               (optional)
+  CRANE_CLOUD_API           Crane Cloud API base (default https://api.cranecloud.io)
+  CRANE_EMAIL               login email (lowercase)
+  CRANE_PASSWORD            login password
+  CRANE_CPU_APP_ID          CPU app id on RENU                        (optional)
+  CRANE_GPU_APP_ID          GPU app id                                (optional)
+  CPU_TAG / GPU_TAG         SHA-pinned image refs to roll out
+  DATABASE_URL              full asyncpg DSN for managed Postgres
+  LOCAL_LLM__ENABLED        "true"/"false" for local llama.cpp server (optional)
+  LOCAL_LLM__BASE_URL       OpenAI-compatible chat endpoint URL       (optional)
+  LOCAL_LLM__MODEL          local chat model alias                    (optional)
+  LOCAL_LLM__EMBEDDING_URL  OpenAI-compatible embeddings endpoint URL (optional)
+  LOCAL_LLM__EMBEDDING_MODEL local embedding model alias              (optional)
 
-For each app it PATCHes {"image": <tag>, "env_vars": {...}}. Crane Cloud MERGES
-env_vars on PATCH, so this adds the DB config without disturbing MODEL_PATH,
-DEVICE, etc. The pg_isready params (POSTGRES_HOST/PORT/USER) are derived from
-DATABASE_URL so the container's backend-start.sh can run `alembic upgrade head`
-against the managed DB. DATABASE_URL itself is never printed.
-
-Stdlib only (urllib + json) — no pip install needed on the runner.
+Stdlib only.
 """
 
 from __future__ import annotations
@@ -40,11 +30,8 @@ import urllib.parse
 import urllib.request
 
 API = os.environ.get("CRANE_CLOUD_API", "https://api.cranecloud.io").rstrip("/")
-
-# A 5xx from Crane Cloud's deploy endpoint is frequently transient (control-
-# plane hiccup), so retry a few times with linear backoff before failing CI.
 MAX_RETRIES = 3
-RETRY_BACKOFF = 5  # seconds; multiplied by the attempt number
+RETRY_BACKOFF = 5
 
 
 def _request(method, path, payload, token=None):
@@ -59,16 +46,10 @@ def _request(method, path, payload, token=None):
 
 
 def _error_detail(exc):
-    """Return Crane's HTTP error body, with every secret in it redacted.
-
-    The bare status line ("HTTP 500 Internal Server Error") is useless for
-    debugging — the real cause lives in the response body. We redact the DSN
-    its password, and the Gemini API key first, in case a server-side stack
-    trace echoes the request payload back to us (none may reach CI logs).
-    """
+    """Return Crane's HTTP error body with the database DSN and password redacted."""
     try:
         body = exc.read().decode("utf-8", "replace").strip()
-    except Exception:  # noqa: BLE001 — diagnostics must never raise
+    except (OSError, ValueError):
         return ""
     if not body:
         return ""
@@ -78,10 +59,6 @@ def _error_detail(exc):
         pwd = urllib.parse.urlparse(dsn).password
         if pwd:
             body = body.replace(pwd, "***").replace(urllib.parse.unquote(pwd), "***")
-    for var in ("GEMINI_API_KEY", "SUNBIRD__API_TOKEN", "SUNBIRD__FALLBACK_API_TOKEN"):
-        secret = os.environ.get(var, "").strip()
-        if secret:
-            body = body.replace(secret, "***")
     return body[:1500]
 
 
@@ -94,72 +71,27 @@ def db_env_vars():
     return {
         "DATABASE__ENABLED": "true",
         "DATABASE__URL": dsn,
-        # Force the external DB; silences the in-image embedded Postgres.
         "EMBEDDED_POSTGRES__ENABLED": "false",
-        # backend-start.sh runs pg_isready against these before `alembic
-        # upgrade head`; alembic itself reads DATABASE__URL.
         "POSTGRES_HOST": parsed.hostname or "",
         "POSTGRES_PORT": str(parsed.port or ""),
         "POSTGRES_USER": urllib.parse.unquote(parsed.username or ""),
     }
 
 
-def llm_env_vars():
-    """Build the agentic-AI env block from GEMINI_API_KEY (empty if unset).
-
-    Inert until the GEMINI_API_KEY repo secret exists: with no key the backend's
-    LLM layer reports provider "none" and the agent graph runs its deterministic
-    clinical rules, which is a valid (if degraded) production state.
-
-    Note Crane Cloud's PATCH /apps/{id} env_vars is *add-only* — it adds keys
-    but will not overwrite one that already exists. Changing an already-set
-    GEMINI_API_KEY has to be done in the Crane console.
-    """
-    key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not key:
-        return {}
-    return {
-        "GEMINI_API_KEY": key,
-        "GEMINI_MODEL": os.environ.get("GEMINI_MODEL", "").strip() or "gemini-3.7-flash",
-    }
-
-
-def voice_env_vars():
-    """Build the Sunbird cloud-voice env block (empty when no token is set).
-
-    Inert until the SUNBIRD__API_TOKEN repo secret exists: with no token the
-    voice stack is exactly what it was before — local whisper/piper only, with
-    the cloud tier reporting itself unavailable.
-
-    SUNBIRD__ENABLED defaults to "true" whenever a token is present, because a
-    configured token that stays disabled is a dead state nobody intends; set the
-    SUNBIRD__ENABLED repo *variable* to "false" to stage the rollout instead.
-
-    Note Crane Cloud's PATCH /apps/{id} env_vars is *add-only*. That bites
-    harder here than for a key: once SUNBIRD__ENABLED lands as "false" it cannot
-    be flipped to "true" from CI, only in the Crane console. The double
-    underscore is pydantic-settings' nested delimiter — these populate
-    settings.sunbird.*, so the names must keep it.
-    """
-    token = os.environ.get("SUNBIRD__API_TOKEN", "").strip()
-    if not token:
-        return {}
-    env = {
-        "SUNBIRD__ENABLED": os.environ.get("SUNBIRD__ENABLED", "").strip() or "true",
-        "SUNBIRD__API_TOKEN": token,
-    }
-    fallback = os.environ.get("SUNBIRD__FALLBACK_API_TOKEN", "").strip()
-    if fallback:
-        env["SUNBIRD__FALLBACK_API_TOKEN"] = fallback
-
-    # Account handles are informational — Sunbird authenticates by bearer token.
-    # They exist so a log line can say *which* account served or ran out of
-    # quota, which "primary"/"fallback" alone cannot. Omitted when unset rather
-    # than sent empty, since Crane's add-only PATCH would pin the empty value.
-    for var in ("SUNBIRD__USERNAME", "SUNBIRD__FALLBACK_USERNAME"):
-        handle = os.environ.get(var, "").strip()
-        if handle:
-            env[var] = handle
+def local_llm_env_vars():
+    """Build optional local GGUF endpoint env vars."""
+    keys = (
+        "LOCAL_LLM__ENABLED",
+        "LOCAL_LLM__BASE_URL",
+        "LOCAL_LLM__MODEL",
+        "LOCAL_LLM__EMBEDDING_URL",
+        "LOCAL_LLM__EMBEDDING_MODEL",
+    )
+    env = {}
+    for key in keys:
+        val = os.environ.get(key, "").strip()
+        if val:
+            env[key] = val
     return env
 
 
@@ -195,32 +127,12 @@ def main():
     else:
         print("::notice::DATABASE_URL not set — deploying image only, DB env unchanged")
 
-    llm_vars = llm_env_vars()
-    if llm_vars:
-        print(f"Asserting agentic-AI env: GEMINI_MODEL={llm_vars['GEMINI_MODEL']} + GEMINI_API_KEY(***)")
-        env_vars.update(llm_vars)
+    local_vars = local_llm_env_vars()
+    if local_vars:
+        print(f"Asserting local GGUF env: {', '.join(local_vars)}")
+        env_vars.update(local_vars)
     else:
-        print("::notice::GEMINI_API_KEY not set — agents will run deterministic rules")
-
-    voice_vars = voice_env_vars()
-    if voice_vars:
-        accounts = "primary+fallback" if "SUNBIRD__FALLBACK_API_TOKEN" in voice_vars else "primary"
-        print(
-            f"Asserting Sunbird voice env: SUNBIRD__ENABLED={voice_vars['SUNBIRD__ENABLED']}, "
-            f"accounts={accounts} + token(***)"
-        )
-        if accounts == "primary":
-            # Failover needs two accounts. On one, a daily-quota 429 silently
-            # drops Ugandan narration to an English voice with nothing to fall
-            # back to — and is_available() stays true throughout, so it looks
-            # healthy from outside.
-            print(
-                "::warning::only one Sunbird account configured — set "
-                "SUNBIRD__FALLBACK_API_TOKEN so a quota 429 can fail over"
-            )
-        env_vars.update(voice_vars)
-    else:
-        print("::notice::SUNBIRD__API_TOKEN not set — voice stays local-only (whisper/piper)")
+        print("::notice::No LOCAL_LLM__* overrides set — using image defaults / rules fallback")
 
     targets = [
         ("CPU", os.environ.get("CRANE_CPU_APP_ID", ""), os.environ.get("CPU_TAG", "")),
@@ -232,16 +144,13 @@ def main():
         if not app_id:
             print(f"{label}: no app id configured, skipping")
             continue
-        # Image is optional: on a deploy-only run the workflow leaves the tag
-        # empty, so we PATCH env_vars alone (switch DB without a rebuild). On a
-        # normal run the freshly built SHA-pinned tag rolls the pod over.
         payload = {}
         if tag:
             payload["image"] = tag
         if env_vars:
             payload["env_vars"] = env_vars
         if not payload:
-            print(f"{label}: no image tag and no DB env — nothing to update, skipping")
+            print(f"{label}: no image tag and no env overrides — nothing to update, skipping")
             continue
         for attempt in range(1, MAX_RETRIES + 1):
             try:
@@ -251,8 +160,6 @@ def main():
             except urllib.error.HTTPError as exc:
                 detail = _error_detail(exc)
                 suffix = f" — {detail}" if detail else ""
-                # 5xx is usually a transient control-plane error: back off and
-                # retry. 4xx is a contract problem — fail fast, no retry.
                 if exc.code >= 500 and attempt < MAX_RETRIES:
                     print(
                         f"::warning::{label} deploy attempt {attempt}/{MAX_RETRIES}: "
@@ -263,7 +170,7 @@ def main():
                 print(f"::error::{label} deploy failed: HTTP {exc.code} {exc.reason}{suffix}")
                 rc = 1
                 break
-            except Exception as exc:  # noqa: BLE001 — surface any failure to CI
+            except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as exc:
                 print(f"::error::{label} deploy failed: {exc}")
                 rc = 1
                 break

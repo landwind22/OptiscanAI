@@ -148,24 +148,20 @@ export function DashboardPage() {
           <div className="flex flex-wrap items-center gap-2.5">
             <span
               className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full border ${
-                localReady || (sysInfo.data.local_llm?.active_provider && sysInfo.data.local_llm.active_provider !== "none")
+                localReady
                   ? "bg-emerald-50 text-emerald-900 border-emerald-300"
                   : "bg-amber-50 text-amber-900 border-amber-300"
               }`}
             >
               <span
                 className={`w-2 h-2 rounded-full ${
-                  localReady || (sysInfo.data.local_llm?.active_provider && sysInfo.data.local_llm.active_provider !== "none")
-                    ? "bg-emerald-600"
-                    : "bg-amber-600"
+                  localReady ? "bg-emerald-600" : "bg-amber-600"
                 }`}
               />
               LLM:{" "}
               {localReady
-                ? sysInfo.data.local_llm?.active_model
-                : sysInfo.data.local_llm?.active_provider === "gemini"
-                  ? sysInfo.data.local_llm.active_model
-                  : "Fallback Rules"}
+                ? `Local GGUF: ${sysInfo.data.local_llm?.active_model ?? "ready"}`
+                : "Fallback Rules"}
             </span>
             <span
               className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full border ${
