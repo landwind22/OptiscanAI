@@ -5,10 +5,10 @@ Architecture:
     Local GGUF provides reasoning at decision nodes (triage, reporting)
     Deterministic tools handle the compute (inference, GradCAM, drift detection)
 
-The graph has 6 nodes:
-    classify  →  triage  →  reason  →  explain (conditional)  →  review (conditional)  →  report
+The graph has 7 nodes:
+    classify  →  extract_history  →  triage  →  reason  →  explain (conditional)  →  review (conditional)  →  report
 
-The LLM decides at the 'triage' and 'report' nodes. Everything else is deterministic.
+The `extract_history`, `triage`, and `report` nodes may invoke local GGUF (with regex, learned-head, or template/rule fallbacks); `classify`, `reason`, `explain`, and `review` are deterministic.
 """
 
 import asyncio

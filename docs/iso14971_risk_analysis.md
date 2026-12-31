@@ -1,13 +1,13 @@
-# ISO 14971 Risk Analysis — RetinalAI Clinical Screening Platform
+# ISO 14971 Risk Analysis — OptiscanAI Clinical Screening Platform
 
 ## Document Control
 
 | Field | Value |
 |-------|-------|
-| Product | RetinalAI Clinical Screening Platform v1.0.0 |
+| Product | OptiscanAI Clinical Screening Platform v3.0.0 |
 | Standard | ISO 14971:2019 — Application of risk management to medical devices |
 | Classification | IEC 62304 Class B (non-serious injury potential with mitigation) |
-| Date | 2026-05-07 |
+| Date | 2026-12-31 |
 | Status | Draft — Pending MoH Technical Review |
 
 ---
@@ -45,6 +45,8 @@ AI-assisted screening tool for multi-label retinal disease detection from fundus
 | H-10 | Language miscommunication | Luganda clinical terms mistranslated | CHW takes wrong action |
 | H-11 | Connectivity-dependent failure | System fails silently when offline | CHW believes screening unavailable |
 | H-12 | Referral not completed | Referral generated but patient does not attend | Disease progression without treatment |
+| H-13 | Local LLM/RAG hallucination or stale guideline | Grounding failure produces unsupported clinical narrative or mismatched guideline | Misinformed clinician action |
+| H-14 | Local ASR/TTS error or priming bias | `ggml-base-q5_1` mis-transcribes accent, `_CLINICAL_INITIAL_PROMPT` primes disease terms, or TTS silently fails | Incorrect history capture or missed spoken alert |
 
 ---
 
@@ -64,6 +66,8 @@ AI-assisted screening tool for multi-label retinal disease detection from fundus
 | H-10 | Moderate | Remote | LOW | Acceptable |
 | H-11 | Minor | Occasional | LOW | Acceptable |
 | H-12 | Serious | Probable | HIGH | No — requires mitigation |
+| H-13 | Moderate | Occasional | MEDIUM | Acceptable with controls |
+| H-14 | Moderate | Occasional | MEDIUM | Acceptable with controls |
 
 ---
 
@@ -81,7 +85,7 @@ AI-assisted screening tool for multi-label retinal disease detection from fundus
 ### H-05: Model Drift — HIGH RISK
 | Control | Implementation | Verification |
 |---------|---------------|-------------|
-| Automated drift detection | PSI + KS test on prediction distributions | `drift_detector.py`, runs every 1000 predictions |
+| Automated drift detection | PSI + KS test on prediction distributions | `drift_detector.py`, runs every 100 predictions (`config.py:67`) |
 | Active learning loop | Low-confidence samples flagged for expert review | `active_learning.py` |
 | Federated learning updates | Privacy-preserving model improvement from clinic data | `federated_client.py` (FlowerLoRAClient) |
 | Quarterly re-validation | Scheduled clinical validation on held-out set | Post-market plan in MoH submission |
@@ -94,6 +98,20 @@ AI-assisted screening tool for multi-label retinal disease detection from fundus
 | Mobile money transport support | Payment for transport to referral facility | `mobile_money/client.py` |
 | Referral completion rate monitoring | Tracked in DHIS2 aggregate reporting | Target: >= 60% completion |
 
+### H-13: Local LLM/RAG Hallucination or Stale Guideline — MEDIUM RISK
+| Control | Implementation | Verification |
+|---------|---------------|-------------|
+| Grounding guardrail + priority preservation | `src/narrator/guided_narrator.py` (`ClinicalGuardrailEngine`) | `tests/test_local_gguf_and_hardening.py` (`test_guardrail_grounding_and_priority_preservation`) |
+| Circuit breaker + deterministic fallback | `src/agents/llm.py`, `src/serving/circuit_breaker.py` | `tests/test_local_gguf_and_hardening.py` (`test_llm_circuit_breaker_opens_and_short_circuits`) |
+| Offline bundle path-traversal guard | `backend/app/offline_bundle.py` | `tests/test_local_gguf_and_hardening.py` (`test_offline_bundle_blocks_path_traversal`) |
+
+### H-14: Local ASR/TTS Error or Priming Bias — MEDIUM RISK
+| Control | Implementation | Verification |
+|---------|---------------|-------------|
+| Loud TTS failure (`502`/`503`, no silent HTTP `200`) | `backend/app/routers/voice.py`, `backend/app/core/tts_engine.py` | `tests/test_local_voice.py` (`test_voice_synthesize_returns_502_when_tts_produces_empty_pcm`) |
+| English-only prompt scoping + text log review | `backend/app/core/asr_engine.py` (`_CLINICAL_INITIAL_PROMPT`), `frontend/src/components/VoiceFirstChat.tsx` | `tests/test_local_voice.py` (`test_asr_whisper_cpp_backend_respects_locale`) |
+| Mandatory clinician review + audio stop on patient switch | `frontend/src/components/review-page.tsx`, `results-panel.tsx`, `clinical-narrative-panel.tsx` | `frontend` build + manual assistive review tracked in `docs/31-standards-and-traceability.md` |
+
 ---
 
 ## 5. Residual Risk Assessment
@@ -105,14 +123,16 @@ After all controls are applied:
 | H-01 | LOW (precision floors + human review + disclaimer) | Yes |
 | H-05 | LOW (drift detection + federated updates + quarterly review) | Yes |
 | H-12 | MEDIUM (SMS + DHIS2 + mobile money, but patient compliance variable) | Yes, with monitoring |
+| H-13 | LOW (grounding guardrail + circuit breaker + deterministic fallback + path-traversal guard) | Yes |
+| H-14 | LOW (loud `502`/`503` TTS errors + English-only prompt scoping + text log review + mandatory clinician review) | Yes |
 
-**Overall residual risk: ACCEPTABLE** — Benefits of early retinal disease detection in underserved populations substantially outweigh residual risks when used as intended (screening tool with mandatory specialist confirmation).
+**Overall residual risk (for mitigated hazards H-01, H-05, H-12, H-13, H-14): ACCEPTABLE** — Remaining hazard control tables (H-02–H-04, H-06–H-11), acceptability matrix, and MoH technical sign-off remain pending prior to clinical deployment.
 
 ---
 
 ## 6. Post-Market Surveillance Plan
 
-1. **Continuous monitoring**: Drift detection on every 1000th prediction
+1. **Continuous monitoring**: Drift detection on every 100th prediction
 2. **Quarterly clinical review**: Re-validate on held-out Ugandan fundus images
 3. **Bias audit**: Monthly automated audit across device/lighting/geographic subgroups
 4. **Incident reporting**: Automated alerts when F1 drops >5% from baseline

@@ -5,13 +5,19 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { apiSignUp } from "@/lib/auth-api";
 import { useAuthStore } from "@/stores/auth-store";
-import { ApiError } from "@/lib/api-fetch";
+import { ApiError, safeNextPath } from "@/lib/api-fetch";
+
+const CHECKOUT_PLANS = new Set(["clinician", "practice"]);
 
 export function SignUpForm() {
   const router = useRouter();
   const params = useSearchParams();
   const intendedPlan = params.get("plan");
-  const next = params.get("next") || (intendedPlan && intendedPlan !== "free" ? `/app/checkout/${intendedPlan}` : "/app/dashboard");
+  const defaultNext =
+    intendedPlan && CHECKOUT_PLANS.has(intendedPlan)
+      ? `/app/checkout/${intendedPlan}`
+      : "/app/dashboard";
+  const next = safeNextPath(params.get("next"), defaultNext);
   const qc = useQueryClient();
   const setUser = useAuthStore((s) => s.setUser);
 

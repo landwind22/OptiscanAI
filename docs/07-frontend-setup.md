@@ -4,13 +4,13 @@
 
 | Component | Version | Purpose |
 |---|---|---|
-| Next.js | 16.2.3 | React framework with App Router |
+| Next.js | 16.5.3 | React framework with App Router |
 | React | 19.2.4 | UI library |
-| Bun | 1.3.12 | Package manager + runtime |
+| Bun | 1.3.x | Package manager + runtime |
 | Zustand | 5.x | Lightweight state management |
 | TanStack Query | 5.x | Server state + API caching |
-| Tailwind CSS | 4.x | Utility-first styling |
-| TypeScript | 5.x | Type safety |
+| Tailwind CSS | 4.x | Utility-first styling (`@layer components` tactile tokens) |
+| TypeScript | 6.x | Type safety |
 
 ## Project Structure
 
@@ -40,19 +40,22 @@ frontend/
       settings-sidebar.tsx      # Threshold slider, API status, model info
       nav-sidebar.tsx           # Main navigation sidebar
       sw-registrar.tsx          # Service worker registration (PWA)
+      clinical-narrative-panel.tsx # Local GGUF narrative + dictation + offline RAG panel
+      ui/toast-provider.tsx     # Tactile toast notifications (accessible alert/status roles)
       VoiceFirstChat.tsx        # Voice-first conversational UI with animated waveform
       VoiceVisionMode.tsx       # Camera preview + voice-vision multimodal mode
     stores/
       app-store.ts         # Zustand store (image, results, settings, navigation)
+      voice-store.ts       # Zustand store (WebSocket state, audio, transcript, TTS)
     hooks/
       use-predict.ts       # TanStack Query mutation for /api/v1/predict
       use-explain.ts       # TanStack Query mutation for /api/v1/explain/*
-      useVoiceWebSocket.ts # WebSocket hook for real-time voice streaming
-    stores/
-      app-store.ts         # Zustand store (image, results, settings, navigation)
-      voice-store.ts       # Zustand store (WebSocket state, audio, transcript, TTS)
+      useVoiceWebSocket.ts # WebSocket hook for real-time 16 kHz PCM16 voice streaming
     lib/
-      api.ts               # API client (fetchHealth, predictImage, explain, etc.)
+      api.ts               # API client (fetchHealth, predictImage, voice, offline RAG, etc.)
+      api-fetch.ts         # Fetch wrapper with cookie refresh, 402 paywall, 403 upsell
+      audio-pcm.ts         # Shared linear resampling, PCM16, and 16 kHz WAV encoding
+      sound-cues.ts        # Opt-in Web Audio tactile cues with cross-tab storage sync
   public/
     logo.png               # App logo
     sw.js                  # Service worker (offline support)
@@ -104,7 +107,8 @@ Gated by **`src/proxy.ts`** (note: this Next.js renames `middleware.ts` →
 | Route | Description |
 |---|---|
 | `/app/dashboard` | Analytics: scan volumes, disease distribution, referral breakdown |
-| `/app/screening` | Upload fundus image, run prediction, view results, explainability tabs |
+| `/app/screening` | Upload fundus image, run prediction, view results, explainability tabs, AI narrative |
+| `/app/voice` | Local voice-first assistant (`whisper.cpp` GGML `base-q5_1` + Piper ONNX TTS) + camera mode |
 | `/app/review` | Human-in-the-loop clinical review queue (Practice+) |
 | `/app/reports` | Prediction history and exportable clinical reports |
 | `/app/system` | Infrastructure health, model status, gate metrics |
@@ -214,6 +218,8 @@ All functions use `NEXT_PUBLIC_API_URL` as the base URL. In HF Spaces (productio
 | Variable | Default | Description |
 |---|---|---|
 | `NEXT_PUBLIC_API_URL` | `http://localhost:8080` | Backend API URL (development) |
+| `NEXT_PUBLIC_WS_URL` | _(unset)_ | Optional WebSocket base URL override for `/v1/voice/stream` |
+| `BACKEND_URL` | `http://127.0.0.1:8080` | Server-side rewrite proxy target in `frontend/next.config.ts` |
 
 In production (HF Spaces), `NEXT_PUBLIC_API_URL` is set to `""` (empty string) so API calls use relative paths — nginx on port 7860 routes `/api/*` to the backend.
 
@@ -336,29 +342,47 @@ When running `docker compose up -d api`, only the backend is containerized. Run 
 
 ```typescript
 // hooks/useVoiceWebSocket.ts
-const { connect, disconnect, sendAudio, isConnected } = useVoiceWebSocket({
-  url: "ws://localhost:8080/v1/voice/stream",
-  onTranscript: (text) => ...,
-  onTTSAudio: (audioBlob) => ...,
-  onResult: (screeningResult) => ...,
-});
+const {
+  isConnected,
+  isListening,
+  isOffline,
+  lastError,
+  partialTranscript,
+  startListening,
+  stopListening,
+  sendImageWithTranscript,
+} = useVoiceWebSocket();
 ```
 
-- Exponential-backoff reconnect (1s – 30s)
-- Captures microphone audio as 250ms WebM/Opus chunks
-- Dispatches transcripts and TTS audio to voice store
+- Connects to `/v1/voice/stream` (`NEXT_PUBLIC_WS_URL` → `NEXT_PUBLIC_API_URL` → same-origin WS/WSS)
+- Exponential-backoff reconnect (1s – 30s); stops retrying on close code `1008` (auth/policy rejection)
+- Guards against concurrent `CONNECTING`/`OPEN` sockets and stale `onclose` handlers
+- Captures microphone audio via `AudioContext` (`audioCtx.resume()` for mobile Safari), downsamples to `16 kHz` mono `PCM16` via `lib/audio-pcm.ts`, and streams binary frames
+- Supports barge-in (`response_end` with `data === "barge_in"` stops playback and transitions back to `listening`) and sends `audio_end` / `image_with_transcript` control frames
+- Defaults to language `en-ug` (also supports `lg`, `sw`)
 
 ## Voice Store (Zustand)
 
 ```typescript
 // stores/voice-store.ts
 useVoiceStore = create<VoiceState>({
-  isConnected: false,
-  isRecording: false,
+  mode: "idle", // "idle" | "listening" | "processing" | "speaking"
   transcript: "",
-  audioChunks: Blob[],
-  ttsPlaying: false,
-  waveformData: Float32Array,
-  // Actions: startRecording, stopRecording, setTranscript, playTTS, ...
+  partialTranscript: "",
+  response: "",
+  responseChunks: [],
+  waveformData: Float32Array, // read via getState() inside RAF to avoid 60 fps re-renders
+  voiceVisionState: "voice-only", // "voice-only" | "voice-vision"
+  messages: [],
+  offlineQueue: [],
+  settings: {
+    language: "en-ug",
+    speechRate: 1.0,
+    voiceId: "default",
+    vadSensitivity: 0.6,
+    bargeInEnabled: true,
+  },
 })
 ```
+
+See [Standards & Traceability Ledger](31-standards-and-traceability.md) for current regulatory, accessibility, and security verification records.

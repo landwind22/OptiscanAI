@@ -64,7 +64,7 @@
 │  └────────────────────────────────────────────────────────────────┘ │
 │                                                                      │
 │  ┌──────────────────── External Integrations ─────────────────────┐ │
-│  │  Gemini API (LLM) → deterministic clinical rules              │ │
+│  │  Local GGUF (llama-server) → deterministic clinical rules      │ │
 │  │  AgentOrchestrator (LangGraph-based multi-step screening)      │ │
 │  │  Event Bus (SCAN_ANALYZED → agent reactions)                   │ │
 │  └────────────────────────────────────────────────────────────────┘ │
@@ -102,7 +102,7 @@ Client Request
 | Logging | Structured JSON | Machine-parseable logs for aggregation (ELK, CloudWatch) |
 | Compression | GZIP | Automatic response compression for base64 payloads |
 | Explainability | GradCAM, LIME, SHAP, Captum, ELI5 | 5 XAI methods with lazy initialization |
-| Agentic AI | Google Gemini API | LLM-powered clinical triage and reporting |
+| Agentic AI | Local GGUF (`llama.cpp`) | Local quantized LLM triage and reporting (zero external API keys) |
 | Graph Workflow | LangGraph | Multi-step agentic screening orchestration |
 
 ---
@@ -658,7 +658,26 @@ Comprehensive deployment and capability information for the platform dashboard.
     "cuda_version": "12.2",
     "gpu": "NVIDIA RTX A6000",
     "gpu_memory": "48.0 GB",
-    "device": "cuda:0"
+    "device": "cuda:0",
+    "sla_target_p99_ms": 100.0
+  },
+  "local_llm": {
+    "enabled": false,
+    "active_provider": "deterministic_rules",
+    "active_model": "none",
+    "reachable": false,
+    "embedding_reachable": false,
+    "embedding_model": "bge-m3-q8_0",
+    "fallback_chain": ["deterministic_rules"],
+    "circuit_breakers": {},
+    "cache": {}
+  },
+  "offline_rag": {
+    "enabled": false,
+    "loaded": false
+  },
+  "voice": {
+    "enabled": false
   },
   "capabilities": {
     "explainability_methods": ["GradCAM", "LIME", "SHAP", "Integrated Gradients", "ELI5"],
@@ -666,14 +685,18 @@ Comprehensive deployment and capability information for the platform dashboard.
     "knowledge_graph": true,
     "human_review": true,
     "audit_trail": true,
-    "drift_detection": true
+    "drift_detection": true,
+    "local_gguf": false,
+    "offline_rag": false,
+    "local_voice": false
   },
   "compliance": {
-    "eu_ai_act": "conformity_ready",
+    "eu_ai_act": "pre_conformity",
+    "eu_ai_act_regulation": "EU 2024/1689 (Digital Omnibus 2026/1744)",
     "fda_samd": "pre_submission",
     "data_governance": true,
-    "model_cards": true,
-    "fairness_evaluation": true,
+    "model_cards": false,
+    "fairness_evaluation": false,
     "prediction_logging": true
   }
 }
@@ -738,9 +761,9 @@ List all tools available across all agents.
 #### `POST /api/v1/agents/screen`
 **Full agentic screening pipeline** — the LLM-powered alternative to `/api/v1/predict`.
 
-Orchestrates a 6-node LangGraph workflow:
+Orchestrates a 7-node LangGraph workflow:
 ```
-classify → triage (Gemini) → reason (KG) → explain (conditional) → review (conditional) → report (Gemini)
+classify → extract_history (local_gguf/regex) → triage (learned/local_gguf) → reason (KG) → explain (conditional) → review (conditional) → report (local_gguf)
 ```
 
 ```bash
@@ -757,7 +780,7 @@ curl -X POST http://localhost:8080/api/v1/agents/screen \
   "report": {
     "predictions": [...],
     "triage": {"decision": "refer", "reasoning": "..."},
-    "clinical_narrative": "Gemini-generated clinical summary...",
+    "clinical_narrative": "Local GGUF-generated clinical summary...",
     "explainability": {...},
     "review_status": "pending",
     "referral_priority": "URGENT"
@@ -765,24 +788,25 @@ curl -X POST http://localhost:8080/api/v1/agents/screen \
 }
 ```
 
-**LLM Fallback Chain:** Gemini → deterministic rules (never fails).
+**LLM Fallback Chain:** `local_gguf` → `deterministic_rules` (never fails).
 
 #### `GET /api/v1/agents/graph/info`
 Describe the LangGraph workflow topology.
 ```json
 {
-  "framework": "LangGraph + Multi-LLM",
-  "graph_nodes": ["classify", "triage", "reason", "explain", "review", "report"],
+  "framework": "LangGraph + Local GGUF (llama.cpp)",
+  "graph_nodes": ["classify", "extract_history", "triage", "reason", "explain", "review", "report"],
   "conditional_edges": {
     "reason → explain|review|report": "3-way branch based on triage decisions",
     "explain → review|report": "2-way branch after explainability"
   },
-  "llm_nodes": ["triage", "report"],
+  "llm_nodes": ["extract_history", "triage", "report"],
   "deterministic_nodes": ["classify", "reason", "explain", "review"],
   "llm_available": true,
-  "active_provider": "gemini",
-  "active_model": "gemini-3.7-flash",
-  "fallback_chain": ["gemini", "deterministic_rules"]
+  "active_provider": "local_gguf",
+  "active_model": "Qwen3-8B-Q4_K_M",
+  "fallback_chain": ["local_gguf", "deterministic_rules"],
+  "local_llm": {"reachable": true}
 }
 ```
 
@@ -815,10 +839,10 @@ Query the immutable audit log. Supports filtering by event type and date range.
 Verify audit trail integrity using SHA-256 hash chain validation.
 ```json
 {
-  "integrity": "verified",
-  "total_events": 1523,
-  "chain_valid": true,
-  "last_verified": "2026-04-29T10:00:00Z"
+  "integrity_verified": true,
+  "details": {
+    "valid": true
+  }
 }
 ```
 
@@ -957,7 +981,7 @@ When `AUTH_ENABLED=true`:
 
 ### Secrets Management
 - JWT secret via environment variable (`JWT_SECRET`)
-- API keys via environment variables (`GEMINI_API_KEY`)
+- Zero external cloud AI/voice API keys are used (local loopback / cluster-internal `llama-server` endpoints only)
 - Never hardcoded — defaults are development-only placeholders
 
 ---
@@ -1042,12 +1066,19 @@ All settings are managed via environment variables or `.env` file, loaded by Pyd
 
 | Variable | Default | Description |
 |---|---|---|
-| `GEMINI_API_KEY` | `""` | Google Gemini API key (sole hosted LLM) |
-| `GEMINI_MODEL` | `gemini-3.7-flash` | Gemini model pin for agentic tasks |
-| `GEMINI_TEMPERATURE` | `0.3` | Gemini sampling temperature |
-| `GEMINI_RPM` | `10` | Client-side requests/minute throttle (`0` disables) |
-| `GEMINI_THINKING_HEADROOM` | `1536` | Reasoning tokens added to each answer budget |
-| `GEMINI_MIN_OUTPUT_TOKENS` | `2048` | Floor for `max_output_tokens` |
+| `LOCAL_LLM__ENABLED` | `false` | Enable local quantized GGUF chat and embedding servers |
+| `LOCAL_LLM__BASE_URL` | `http://127.0.0.1:18081/v1` | Local `llama-server` chat completion base URL |
+| `LOCAL_LLM__MODEL` | `Qwen3-8B-Q4_K_M` | Local chat model alias |
+| `LOCAL_LLM__MODEL_PATH` | `""` | Optional local GGUF chat model path metadata |
+| `LOCAL_LLM__EMBEDDING_URL` | `http://127.0.0.1:18082/v1` | Local `llama-server` embedding base URL |
+| `LOCAL_LLM__EMBEDDING_MODEL` | `bge-m3-q8_0` | Local embedding model alias |
+| `LOCAL_LLM__EMBEDDING_MODEL_PATH` | `""` | Optional local GGUF embedding model path metadata |
+| `LOCAL_LLM__TEMPERATURE` | `0.2` | Sampling temperature for local generation |
+| `LOCAL_LLM__MAX_CONCURRENT` | `1` | Max concurrent local generation calls |
+| `LOCAL_LLM__DISABLE_THINKING` | `true` | Pass `chat_template_kwargs: {"enable_thinking": false}` |
+| `LOCAL_LLM__TIMEOUT_SECONDS` | `60.0` | HTTP timeout for local generation calls |
+| `LOCAL_LLM__CACHE_TTL_SECONDS` | `300` | In-memory TTL cache for identical prompts |
+| `LOCAL_LLM__CACHE_MAX_ENTRIES` | `64` | Max cached local LLM responses |
 | `AGENT_MONITOR_INTERVAL` | `60.0` | Monitor agent cycle (seconds) |
 | `AGENT_GOVERNANCE_INTERVAL` | `300.0` | Governance agent cycle (seconds) |
 
@@ -1301,7 +1332,7 @@ CUDA_VISIBLE_DEVICES=2 PYTHONPATH=. uv run uvicorn backend.app.main:app \
 | `ENVIRONMENT` | Set to `production` |
 | `DEBUG` | Set to `false` |
 | `CORS_ORIGINS` | Restrict to actual frontend domains |
-| `GEMINI_API_KEY` | Set for agentic screening |
+| `LOCAL_LLM__ENABLED` | Enable if running local loopback/cluster-internal `llama-server` instances |
 | `LOG_FORMAT` | Keep `json` for log aggregation |
 | `RATE_LIMIT_PER_MINUTE` | Tune based on expected traffic |
 | SSL/TLS | Terminate at reverse proxy (nginx, Caddy, ALB) |
@@ -1329,7 +1360,7 @@ CUDA_VISIBLE_DEVICES=2 PYTHONPATH=. uv run uvicorn backend.app.main:app \
 
 8. **Auth toggle** — Authentication is disabled by default for development, avoiding friction during local development while enforcing security in production.
 
-9. **LLM fallback chain** — Agentic screening falls back from Gemini → deterministic rules, ensuring the system always produces results regardless of API availability.
+9. **LLM fallback chain** — Agentic screening falls back from `local_gguf` → `deterministic_rules`, ensuring the system always produces results even when local GGUF servers are unavailable.
 
 10. **Event-driven agents** — Predictions emit `SCAN_ANALYZED` events to the agent bus, enabling autonomous monitoring, governance, and alerting without coupling to the prediction pipeline.
 

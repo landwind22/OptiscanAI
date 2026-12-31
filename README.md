@@ -60,7 +60,7 @@ Stack:
   Safety:      Fundus gate v2 (statistical + learned MobileNetV3 fusion, <12ms p99)
   Agents:      LangGraph 7-node pipeline (classify->extract_history->triage->reason->explain->review->report)
   Mobile:      Flutter + Drift + Riverpod + ONNX Runtime (offline-first, Phase 5)
-  Voice:       Whisper-tiny ASR + Piper TTS + Silero VAD (Luganda + English, Phase 5)
+  Voice:       whisper.cpp ggml-base-q5_1 ASR + Piper ONNX TTS + Silero VAD (en-ug / lg / sw, Phase 5)
   Uganda:      DHIS2 + MTN MoMo + Airtel Money + Africa's Talking SMS/USSD (Phase 5)
   Clinical:    FHIR R4 + DICOM + bilingual referral letters (Phase 5)
   Federated:   Flower LoRA-only exchange + Opacus DP-SGD (Phase 5)
@@ -73,7 +73,7 @@ Stack:
 
 ```bash
 # Install (core)
-uv sync && cd frontend && bun install && cd ..
+uv pip install -e . && cd frontend && bun install && cd ..
 
 # Install with production features (Phase 1-3)
 pip install -e ".[observability,drift-detection,ray-serve,edge]"
@@ -81,7 +81,7 @@ pip install -e ".[observability,drift-detection,ray-serve,edge]"
 # Development (backend:8080 + frontend:3000)
 make dev
 
-# Run tests (198 tests)
+# Run tests (Makefile runs tests/; 414 non-slow passed, plus 13 billing smoke with TEST_DATABASE_URL Postgres)
 make test
 
 # Train on 8 GPUs
@@ -151,7 +151,7 @@ The HF Spaces deployment uses `deploy/Dockerfile.hf` — a CPU-optimized single 
 │       │   ├── prediction_logger.py   JSONL prediction logging
 │       │   ├── logging_config.py      Structured JSON logging
 │       │   ├── voice_pipeline.py      VAD + ASR + TTS orchestration (Phase 5)
-│       │   ├── asr_engine.py          Whisper-tiny streaming ASR (Phase 5)
+│       │   ├── asr_engine.py          whisper.cpp ggml-base-q5_1 streaming ASR (Phase 5)
 │       │   ├── tts_engine.py          Piper TTS with barge-in (Phase 5)
 │       │   ├── vad_engine.py          Silero VAD for speech detection (Phase 5)
 │       │   ├── referral_letter.py     Bilingual referral letter generator (Phase 5)
@@ -192,7 +192,7 @@ The HF Spaces deployment uses `deploy/Dockerfile.hf` — a CPU-optimized single 
 ├── frontend/                Next.js 16 (Zustand, TanStack Query, Tailwind)
 ├── src/
 │   ├── models/              RetinalFoundationHybrid + 4 legacy GNN architectures
-│   ├── agents/              LangGraph 6-node pipeline + 3 autonomous agents + event bus
+│   ├── agents/              LangGraph 7-node pipeline + 3 autonomous agents + event bus
 │   ├── serving/             Ray Serve client, circuit breaker, canary router, edge runtime
 │   ├── active_learning/     Uncertainty-based flagging + human review loop
 │   ├── data/                Dataset, augmentation, datamodule, fundus gate v2
@@ -260,7 +260,7 @@ The HF Spaces deployment uses `deploy/Dockerfile.hf` — a CPU-optimized single 
 | [vLLM GPU 7 AWQ Runbook](docs/21-vllm-gpu7-awq-optimization.md) | Qwen3-8B-AWQ runtime profile, verification, rollback |
 | [Crane Cloud Deployment](docs/22-crane-cloud-deployment.md) | Production deployment on Crane Cloud K8s (Uganda) |
 | [Billing Platform](docs/23-billing-platform.md) | Subscription, auth, quota, all payment rails, email, renewal cron, seats |
-| [ISO 14971 Risk Analysis](docs/iso14971_risk_analysis.md) | Medical device risk management (12 hazards, controls) |
+| [ISO 14971 Risk Analysis](docs/iso14971_risk_analysis.md) | Medical device risk management (14 hazards, controls) |
 | [Architecture](docs/architecture-retinal-foundation-hybrid.md) | RetinalFoundationHybrid V1+V2 architecture deep-dive |
 | [Bill of Materials](docs/Bill-of-Materials.md) | Hardware + software BOM with Uganda Shilling pricing |
 | [IEEE Final Report](docs/IEEE_Final_Report.md) | Academic paper: offline-first retinal detection for rural Uganda |
@@ -349,7 +349,10 @@ The HF Spaces deployment uses `deploy/Dockerfile.hf` — a CPU-optimized single 
 
 | Method | Path | Description |
 |---|---|---|
-| `WS` | `/v1/voice/stream` | WebSocket for streaming ASR/TTS with Luganda support |
+| `GET` | `/api/v1/voice/status` | Loaded ASR/TTS/VAD engine status (basename-only model names) |
+| `POST` | `/api/v1/voice/transcribe` | Local `whisper.cpp` GGML `base-q5_1` transcription (bounded WAV/PCM16) |
+| `POST` | `/api/v1/voice/synthesize` | Local Piper ONNX neural TTS synthesis (`502` on empty output, `503` when unloaded) |
+| `WS` | `/v1/voice/stream` | Authenticated WebSocket for streaming 16 kHz PCM16 ASR/TTS with barge-in |
 
 ### Uganda Health Ecosystem (Phase 5)
 
@@ -457,7 +460,7 @@ All features are **opt-in via environment variables** (`FEATURE__ENABLED=true`).
 | 4 | Federated | `FEDERATED__ENABLED` | Flower LoRA-only exchange + secure aggregation |
 | 5 | Offline RAG | `OFFLINE_RAG__ENABLED` | FAISS + ONNX embedder + delta sync bundles |
 | 5 | Quantization | `QUANTIZATION__ENABLED` | GGUF/AWQ/GPTQ/INT8 with quality gates |
-| 5 | Voice-First | `VOICE_FIRST__ENABLED` | Whisper ASR + Piper TTS + Silero VAD |
+| 5 | Voice-First | `VOICE_FIRST__ENABLED` | `whisper.cpp` `ggml-base-q5_1` ASR + Piper ONNX TTS + Silero VAD |
 | 5 | DHIS2 | `DHIS2__ENABLED` | Uganda health information system integration |
 | 5 | Mobile Money | `MOBILE_MONEY__ENABLED` | MTN MoMo + Airtel Money referral payments |
 | 5 | SMS/USSD | `AFRICASTALKING__ENABLED` | Africa's Talking for feature phone fallback |
@@ -468,10 +471,10 @@ See [`configs/backend_2026.yaml`](configs/backend_2026.yaml) for the complete co
 
 **ML/Training**: PyTorch 2.6+ / CUDA 12, timm, torchmetrics, W&B, Optuna, LoRA
 **Distillation**: MobileNetV3-Large student, precision-aware KD loss, temperature annealing
-**Backend**: FastAPI 3.0, UV, Pydantic Settings (nested), JWT auth, structured JSON logging
-**Frontend**: Next.js 16, Bun, Zustand 5, TanStack Query 5, Tailwind CSS
+**Backend**: FastAPI >=0.115, UV, Pydantic Settings (nested), JWT auth, structured JSON logging
+**Frontend**: Next.js 16.5, Bun, Zustand 5, TanStack Query 5, Tailwind CSS 4
 **Mobile**: Flutter 3.24+, Drift (reactive SQLite), Riverpod, ONNX Runtime Mobile
-**Voice**: Whisper-tiny (faster-whisper), Piper TTS, Silero VAD, Luganda + English
+**Voice**: `whisper.cpp` (`ggml-base-q5_1`), Piper ONNX TTS (`en_US-lessac-medium`), Silero VAD (`en-ug` / `lg` / `sw`)
 **Uganda**: DHIS2, MTN MoMo, Airtel Money, Africa's Talking SMS/USSD, PDP Act 2019
 **Clinical**: FHIR R4 (SNOMED CT), DICOM (pydicom), bilingual referral letters
 **Observability**: OpenTelemetry SDK, Jaeger, Prometheus, OTEL Collector
@@ -479,13 +482,13 @@ See [`configs/backend_2026.yaml`](configs/backend_2026.yaml) for the complete co
 **Serving**: Ray Serve (dynamic batching, canary releases, circuit breakers), vLLM OpenAI API (`Qwen/Qwen3-8B-AWQ`, AWQ INT4, GPU 7 right-sized to ~15.5 GB)
 **Edge**: ONNX Runtime, Core ML, INT8/FP16 quantization, offline bundle + delta sync
 **Security**: mTLS, JWT, SBOM (Syft + Grype), rate limiting, security headers
-**Audit**: Kafka + Apache Iceberg (immutable) with JSONL fallback, SHA-256 hash chain
-**Governance**: Model cards, fairness dashboard, Uganda bias audit, EU AI Act, ISO 14971
-**Agents**: LangGraph 7-node pipeline (with history extraction), Gemini + deterministic
+**Audit**: JSONL SHA-256 hash chain (Kafka + Apache Iceberg `audit_logger.py` available, unwired by default)
+**Governance**: Model cards, fairness dashboard, Uganda bias audit, EU AI Act (`2024/1689` · `2026/1744`), ISO 14971, IEC 62366-1 ([Standards & Traceability Ledger](docs/31-standards-and-traceability.md))
+**Agents**: LangGraph 7-node pipeline (with history extraction), local `llama.cpp` GGUF (`Qwen3-8B-Q4_K_M` + `bge-m3-q8_0`) + deterministic rules (zero external API keys)
 **Federated**: Flower LoRA-only exchange, Opacus DP-SGD, secure aggregation
 **Resilience**: Circuit breakers, graceful degradation (4 levels), LitmusChaos
 **Infrastructure**: Docker Compose (4 configs), Kubernetes (HPA + PDB + chaos), DVC
-**Testing**: pytest (200+ tests), data validation, CI quality gates
+**Testing**: pytest (427 passing tests: 414 non-slow + 13 billing smoke), data validation, CI quality gates
 **CI/CD**: GitHub Actions (lint, test, bias audit, bundle size, faithfulness gates)
 
 ## License

@@ -1,11 +1,4 @@
 "use client";
-/**
- * apiFetch — wraps fetch() with:
- *  - credentials: "include" so httpOnly auth cookies are sent
- *  - one auto-retry on 401 via /api/auth/refresh
- *  - opens the paywall on 402 with quota_exceeded
- *  - opens the upsell sheet on 403 with feature_locked
- */
 import { useBillingStore, type FeatureLockedPayload, type QuotaPayload } from "@/stores/billing-store";
 import { useAuthStore } from "@/stores/auth-store";
 
@@ -25,6 +18,53 @@ export class ApiError extends Error {
 }
 
 let refreshInFlight: Promise<boolean> | null = null;
+let unauthorizedRedirectHandler: ((destination: string) => void) | null = null;
+let pendingUnauthorizedRedirect: string | null = null;
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function registerUnauthorizedRedirect(
+  handler: ((destination: string) => void) | null,
+): void {
+  unauthorizedRedirectHandler = handler;
+  if (handler && pendingUnauthorizedRedirect) {
+    const destination = pendingUnauthorizedRedirect;
+    pendingUnauthorizedRedirect = null;
+    handler(destination);
+  }
+}
+
+export function safeNextPath(
+  raw: string | null | undefined,
+  fallback = "/app/dashboard",
+): string {
+  if (!raw) return fallback;
+  const trimmed = raw.trim();
+  if (
+    !trimmed.startsWith("/") ||
+    trimmed.startsWith("//") ||
+    trimmed.includes("\\") ||
+    hasControlChar(trimmed)
+  ) {
+    return fallback;
+  }
+  try {
+    const parsed = new URL(trimmed, "https://local.invalid");
+    const normalized = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    if (!normalized.startsWith("/") || normalized.startsWith("//")) {
+      return fallback;
+    }
+    return normalized;
+  } catch {
+    return fallback;
+  }
+}
 
 async function callRefresh(): Promise<boolean> {
   if (refreshInFlight) return refreshInFlight;
@@ -52,16 +92,24 @@ export async function apiFetch(input: RequestInfo | URL, init?: ApiFetchOptions)
   };
   let res = await fetch(input, opts);
 
-  // Single retry on 401 with refresh
   if (res.status === 401) {
     const refreshed = await callRefresh();
     if (refreshed) {
       res = await fetch(input, opts);
     } else if (!silent) {
       useAuthStore.getState().signOut();
-      if (typeof window !== "undefined" && !window.location.pathname.startsWith("/sign-in")) {
-        const next = encodeURIComponent(window.location.pathname + window.location.search);
-        window.location.href = `/sign-in?next=${next}`;
+      if (typeof window !== "undefined") {
+        const { pathname, search } = window.location;
+        const onSignIn = pathname === "/sign-in" || pathname.startsWith("/sign-in/");
+        if (!onSignIn) {
+          const next = encodeURIComponent(safeNextPath(pathname + search));
+          const destination = `/sign-in?next=${next}`;
+          if (unauthorizedRedirectHandler) {
+            unauthorizedRedirectHandler(destination);
+          } else {
+            pendingUnauthorizedRedirect = destination;
+          }
+        }
       }
     }
   }

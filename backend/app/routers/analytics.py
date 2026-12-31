@@ -102,18 +102,22 @@ async def system_info():
             "knowledge_graph": model_service.kg is not None,
             "human_review": True,
             "audit_trail": True,
-            "drift_detection": True,
+            "drift_detection": settings.drift.enabled,
             "local_gguf": settings.local_llm.enabled,
             "offline_rag": settings.offline_rag.enabled,
             "local_voice": settings.voice_first.enabled,
         },
         "compliance": {
-            "eu_ai_act": "conformity_ready",
+            "eu_ai_act": (
+                "conformity_ready" if settings.regulatory_mode == "ce_marked" else "pre_conformity"
+            ),
             "eu_ai_act_regulation": "EU 2024/1689 (Digital Omnibus 2026/1744)",
-            "fda_samd": "pre_submission",
-            "data_governance": True,
-            "model_cards": True,
-            "fairness_evaluation": True,
+            "fda_samd": (
+                "cleared" if settings.regulatory_mode == "fda_cleared" else "pre_submission"
+            ),
+            "data_governance": settings.privacy.enabled,
+            "model_cards": settings.model_card.auto_generate,
+            "fairness_evaluation": settings.fairness.enabled,
             "prediction_logging": True,
         },
     }
