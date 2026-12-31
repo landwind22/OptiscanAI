@@ -5,8 +5,8 @@ Step-by-step migration from the current backend to the full 2026 production syst
 ## Prerequisites
 
 - Docker + Docker Compose v2
-- Python 3.10+ with UV package manager
-- NVIDIA GPU with CUDA 12.1+ (for GPU features)
+- Python 3.11+ (3.12 recommended) with UV package manager
+- NVIDIA GPU with CUDA 12.4+ (for GPU features)
 - kubectl + helm (for Kubernetes deployment)
 
 ## Phase 1: Observability, MLOps & Active Learning

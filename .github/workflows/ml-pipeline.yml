@@ -11,43 +11,52 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
-          python-version: '3.10'
+          python-version: '3.12'
       - name: Install linters
-        # Pin formatter version — black bumps its default style annually, so
-        # a floating install drifts on every minor release and reformats the
-        # tree out from under the codebase. 26.5.1 matches pyproject.toml and
-        # patches GHSA-3936-cmfr-pm3m. 26.x needs pathspec>=1.0, kept out of
-        # the flwr resolution fork via [tool.uv].conflicts.
-        run: pip install ruff "black==26.5.1"
+        # Pin black to match pyproject.toml (calendar-year style stability;
+        # 26.12.0 drops Python 3.10 and sits past the 26.10.1 fix for Black
+        # GitHub Action advisory CVE-2026-114134).
+        run: pip install ruff "black==26.12.0"
       - name: Ruff lint
         run: ruff check src/ backend/ scripts/ train.py
       - name: Black format check
         run: black --check src/ backend/ scripts/ train.py
 
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.10"
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: bun install --frozen-lockfile
+      - name: Lint frontend
+        working-directory: frontend
+        run: bun run lint
+      - name: Build frontend
+        working-directory: frontend
+        env:
+          NEXT_PUBLIC_API_URL: ""
+        run: bun run build
+
   test:
     runs-on: ubuntu-latest
     needs: lint
     steps:
-      # lfs: true fetches LFS objects but actions/checkout@v4 on a shallow
-      # clone doesn't reliably smudge them into the working tree
-      # (actions/checkout#270). The explicit `git lfs pull` step below
-      # force-replaces every LFS pointer in the working tree with the real
-      # binary — required because pytest triggers FastAPI's lifespan, which
-      # torch.load()s models/model_vignn_rank1.pth (137 MB).
-      - uses: actions/checkout@v4
+      # actions/checkout#270: shallow clones do not reliably smudge LFS objects.
+      - uses: actions/checkout@v7
         with:
           lfs: false
       - name: Smudge LFS objects into working tree
-        # Best-effort. The repo's LFS bandwidth may be exhausted on the
-        # free tier, in which case the .pth stays as pointer text — the
-        # backend's lifespan now tolerates that and serves in demo mode.
         run: git lfs pull || true
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
-          python-version: '3.10'
+          python-version: '3.12'
       - name: Install dependencies
         run: |
           pip install --upgrade pip
@@ -62,10 +71,10 @@ jobs:
     runs-on: ubuntu-latest
     needs: test
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
-          python-version: '3.10'
+          python-version: '3.12'
       - name: Install dependencies
         run: |
           pip install --upgrade pip

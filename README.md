@@ -220,7 +220,7 @@ The HF Spaces deployment uses `deploy/Dockerfile.hf` — a CPU-optimized single 
 │   ├── docker-compose.2026.yml  Full stack (all phases)
 │   ├── Dockerfile               GPU backend (nvidia/cuda:12.4)
 │   ├── Dockerfile.cpu           CPU-only backend
-│   ├── Dockerfile.hf            HF Spaces (python:3.11-slim, CPU PyTorch, supervisord)
+│   ├── Dockerfile.hf            HF Spaces (python:3.12-slim, CPU PyTorch, supervisord)
 │   ├── supervisord.conf         Process manager (backend + frontend + nginx)
 │   └── nginx.conf               Reverse proxy (port 7860 → backend:8080 + frontend:3000)
 ├── train.py                 DDP training entry point

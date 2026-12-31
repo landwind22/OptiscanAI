@@ -18,12 +18,12 @@ ENV DEBIAN_FRONTEND=noninteractive \
     UV_COMPILE_BYTECODE=0 \
     PATH="/opt/venv/bin:${PATH}"
 
-# Install Python 3.11 via deadsnakes (Ubuntu 22.04 ships 3.10)
+# Install Python 3.12 via deadsnakes (Ubuntu 22.04 ships 3.10)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     software-properties-common \
     && add-apt-repository -y ppa:deadsnakes/ppa \
     && apt-get update && apt-get install -y --no-install-recommends \
-    python3.11 python3.11-venv python3.11-dev \
+    python3.12 python3.12-venv python3.12-dev \
     build-essential cmake git curl ca-certificates \
     libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
@@ -41,7 +41,7 @@ WORKDIR /app
 # unsafe-best-match is required alongside it: uv's default first-index strategy
 # would stop at PyPI's plain torch and never see the +cu124 build.
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv venv --python python3.11 /opt/venv && \
+    uv venv --python python3.12 /opt/venv && \
     uv pip install --python /opt/venv/bin/python \
         "torch==2.6.0+cu124" "torchvision==0.21.0+cu124" \
         --extra-index-url https://download.pytorch.org/whl/cu124 \
@@ -93,7 +93,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     MPLBACKEND=Agg \
     PATH="/opt/venv/bin:/usr/local/cuda/bin:${PATH}"
 
-# Runtime deps — Python 3.11, embedded Postgres 14 (Option 1 — dev/pilot),
+# Runtime deps — Python 3.12, embedded Postgres 14 (Option 1 — dev/pilot),
 # no gnupg, no OpenGL.
 # For multi-tenant production move to a sidecar / managed Postgres
 # (Options 2 + 3 — see docs/23-billing-platform.md § 14).
@@ -101,9 +101,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     software-properties-common \
     && add-apt-repository -y ppa:deadsnakes/ppa \
     && apt-get update && apt-get install -y --no-install-recommends \
-    python3.11 \
+    python3.12 \
     curl ca-certificates \
-    libglib2.0-0 libgomp1 espeak-ng \
+    libglib2.0-0 libgomp1 libatomic1 espeak-ng \
     nginx supervisor \
     postgresql-14 postgresql-client-14 \
     && apt-get purge -y software-properties-common \
@@ -113,7 +113,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/postgresql/14/main
 
 # Node.js binary from official image (replaces 100MB NodeSource apt install)
-COPY --from=node:20-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:26-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+RUN /usr/local/bin/node --version
 
 # Python venv from builder (no compilers, no pip cache)
 COPY --from=builder /opt/venv /opt/venv

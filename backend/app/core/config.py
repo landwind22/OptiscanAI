@@ -31,7 +31,7 @@ class TelemetrySettings(BaseModel):
 
 
 class MLflowSettings(BaseModel):
-    """MLflow 3.0 Model Registry (Phase 1)."""
+    """MLflow 2.x Model Registry (Phase 1)."""
 
     enabled: bool = False
     tracking_uri: str = "http://localhost:5000"

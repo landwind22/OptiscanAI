@@ -94,10 +94,10 @@ Client Request
 
 | Component | Technology | Purpose |
 |---|---|---|
-| Framework | FastAPI 0.115+ | Async REST API with lifespan management |
+| Framework | FastAPI 0.135+ | Async REST API with lifespan management |
 | Package Manager | UV (`pyproject.toml`) | Dependency resolution and virtual env |
-| Model Serving | PyTorch 2.0+ | ViGNN inference with CUDA auto-detection |
-| Config | Pydantic Settings 2.0+ | Type-safe env vars + `.env` file loading |
+| Model Serving | PyTorch 2.6+ | ViGNN inference with CUDA auto-detection |
+| Config | Pydantic Settings 2.12+ | Type-safe env vars + `.env` file loading |
 | Authentication | JWT (HMAC-SHA256) | Toggleable token-based auth with RBAC |
 | Logging | Structured JSON | Machine-parseable logs for aggregation (ELK, CloudWatch) |
 | Compression | GZIP | Automatic response compression for base64 payloads |
@@ -1269,8 +1269,8 @@ supervisord (PID 1)
 **Key differences from GPU deployment:**
 | Aspect | GPU (`deploy/Dockerfile`) | HF Spaces (`deploy/Dockerfile.hf`) |
 |--------|-------------------|----------------------------|
-| Base image | `nvidia/cuda:12.1.1` | `python:3.11-slim-bookworm` |
-| PyTorch | CUDA 12.1 (`whl/cu121`) | CPU-only (`whl/cpu`) |
+| Base image | `nvidia/cuda:12.4.1` | `python:3.12-slim-bookworm` |
+| PyTorch | CUDA 12.4 (`whl/cu124`) | CPU-only (`whl/cpu`) |
 | Port | 8080 (API only) | 7860 (nginx reverse proxy) |
 | Frontend | Separate (`make frontend`) | Built into Docker image |
 | Process manager | Single uvicorn | supervisord (3 processes) |
