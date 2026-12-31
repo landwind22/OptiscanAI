@@ -16,6 +16,11 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 _PARTIAL_WINDOW_SAMPLES = 6 * 16000
+_CLINICAL_INITIAL_PROMPT = (
+    "Retinal ophthalmology screening: diabetic retinopathy, proliferative diabetic retinopathy, "
+    "macular edema, optic disc cupping, central retinal artery occlusion, retinal vein occlusion, "
+    "glaucoma, cataract, drusen, ophthalmologist."
+)
 
 WhisperCppModel: Any = None
 _pywhispercpp_available = False
@@ -60,8 +65,8 @@ class ASREngine:
 
     def __init__(
         self,
-        model_size: str = "ggml-tiny-q5_1",
-        model_path: Optional[str] = "models/voice/ggml-tiny-q5_1.bin",
+        model_size: str = "ggml-base-q5_1",
+        model_path: Optional[str] = "models/voice/ggml-base-q5_1.bin",
         device: str = "cpu",
         compute_type: str = "int8",
         language: Optional[str] = "en",
@@ -262,6 +267,8 @@ class ASREngine:
         kwargs: dict[str, object] = {"extract_probability": True}
         if language:
             kwargs["language"] = language
+        if language in (None, "en"):
+            kwargs["initial_prompt"] = _CLINICAL_INITIAL_PROMPT
         with self._model_lock:
             segments = self._model.transcribe(np.asarray(audio, dtype=np.float32), **kwargs)
 

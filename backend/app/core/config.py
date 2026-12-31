@@ -224,8 +224,8 @@ class VoiceFirstSettings(BaseModel):
     enabled: bool = False
     default_language: str = "en-ug"
     asr_backend: Literal["whisper_cpp", "faster_whisper", "auto"] = "whisper_cpp"
-    asr_model: str = "ggml-tiny-q5_1"
-    asr_model_path: str = "models/voice/ggml-tiny-q5_1.bin"
+    asr_model: str = "ggml-base-q5_1"
+    asr_model_path: str = "models/voice/ggml-base-q5_1.bin"
     tts_engine: Literal["piper", "gguf_tts", "auto"] = "piper"
     tts_model_path: str = "models/voice/en_US-lessac-medium.onnx"
     tts_gguf_url: str = ""

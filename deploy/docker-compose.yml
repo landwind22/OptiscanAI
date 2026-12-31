@@ -114,8 +114,8 @@ services:
       - QUANTIZATION__TORCH_COMPILE_ENABLED=${QUANTIZATION__TORCH_COMPILE_ENABLED:-false}
       - VOICE_FIRST__ENABLED=${VOICE_FIRST__ENABLED:-true}
       - VOICE_FIRST__ASR_BACKEND=whisper_cpp
-      - VOICE_FIRST__ASR_MODEL=ggml-tiny-q5_1
-      - VOICE_FIRST__ASR_MODEL_PATH=/opt/voice-models/ggml-tiny-q5_1.bin
+      - VOICE_FIRST__ASR_MODEL=ggml-base-q5_1
+      - VOICE_FIRST__ASR_MODEL_PATH=/opt/voice-models/ggml-base-q5_1.bin
       - VOICE_FIRST__TTS_ENGINE=piper
       - VOICE_FIRST__TTS_MODEL_PATH=/opt/voice-models/en_US-lessac-medium.onnx
       - VOICE_FIRST__TTS_GGUF_URL=${VOICE_FIRST__TTS_GGUF_URL:-}
@@ -178,8 +178,8 @@ services:
       - OFFLINE_RAG__BUNDLES_DIR=data/offline_rag/bundles
       - VOICE_FIRST__ENABLED=${VOICE_FIRST__ENABLED:-true}
       - VOICE_FIRST__ASR_BACKEND=whisper_cpp
-      - VOICE_FIRST__ASR_MODEL=ggml-tiny-q5_1
-      - VOICE_FIRST__ASR_MODEL_PATH=/opt/voice-models/ggml-tiny-q5_1.bin
+      - VOICE_FIRST__ASR_MODEL=ggml-base-q5_1
+      - VOICE_FIRST__ASR_MODEL_PATH=/opt/voice-models/ggml-base-q5_1.bin
       - VOICE_FIRST__TTS_ENGINE=piper
       - VOICE_FIRST__TTS_MODEL_PATH=/opt/voice-models/en_US-lessac-medium.onnx
       - VOICE_FIRST__TTS_GGUF_URL=${VOICE_FIRST__TTS_GGUF_URL:-}
@@ -219,8 +219,8 @@ services:
       - TRIAGE_MODEL_ENABLED=true
       - VOICE_FIRST__ENABLED=${VOICE_FIRST__ENABLED:-true}
       - VOICE_FIRST__ASR_BACKEND=whisper_cpp
-      - VOICE_FIRST__ASR_MODEL=ggml-tiny-q5_1
-      - VOICE_FIRST__ASR_MODEL_PATH=/opt/voice-models/ggml-tiny-q5_1.bin
+      - VOICE_FIRST__ASR_MODEL=ggml-base-q5_1
+      - VOICE_FIRST__ASR_MODEL_PATH=/opt/voice-models/ggml-base-q5_1.bin
       - VOICE_FIRST__TTS_ENGINE=piper
       - VOICE_FIRST__TTS_MODEL_PATH=/opt/voice-models/en_US-lessac-medium.onnx
       - VOICE_FIRST__TTS_GGUF_URL=${VOICE_FIRST__TTS_GGUF_URL:-}

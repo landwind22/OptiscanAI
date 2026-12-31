@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "@tanstack/react-query": "^5.100.3",
-    "next": "16.2.11",
+    "next": "16.5.3",
     "react": "19.2.4",
     "react-dom": "19.2.4",
     "zustand": "^5.0.12"
@@ -21,13 +21,18 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "16.2.3",
-    "postcss": "^8.5.15",
+    "eslint-config-next": "16.5.3",
+    "postcss": "^8.5.35",
     "tailwindcss": "^4",
     "typescript": "^6"
   },
   "overrides": {
-    "postcss": "^8.5.15",
-    "@babel/core": "^7.29.6"
+    "postcss": "^8.5.35",
+    "@babel/core": "^7.29.6",
+    "baseline-browser-mapping": "^2.11.46",
+    "browserslist": "^4.30.0",
+    "cross-spawn": "^7.1.2",
+    "brace-expansion@1": "^1.1.22",
+    "semver@7": "^7.8.6"
   }
 }
