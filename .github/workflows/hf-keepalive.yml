@@ -41,11 +41,14 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           python3 - <<'PY'
-          import os, sys, time, json, urllib.request
+          import os, re, sys, time, json, urllib.request
           from huggingface_hub import HfApi
 
           space = os.environ["HF_SPACE"]
-          token = os.environ.get("HF_TOKEN") or None
+          raw_token = os.environ.pop("HF_TOKEN", "")
+          token = re.sub(r"\s+", "", raw_token) or None
+          if token:
+              print(f"::add-mask::{token}", flush=True)
           api = HfApi()
           host = space.replace("/", "-").replace("_", "-").lower()
           url = f"https://{host}.hf.space"
