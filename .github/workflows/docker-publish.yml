@@ -4,7 +4,6 @@ on:
   push:
     branches: [main, dev]
     paths:
-      - 'deploy/Dockerfile'
       - 'deploy/Dockerfile.cpu'
       - 'pyproject.toml'
       - 'src/**'
@@ -22,6 +21,10 @@ on:
         description: 'Skip build, only redeploy Crane Cloud'
         type: boolean
         default: false
+      include_gpu:
+        description: 'Also build and push the CUDA GPU image (deploy/Dockerfile)'
+        type: boolean
+        default: false
       redeploy_sha:
         description: 'deploy_only: 7-char SHA of an already-built image to re-roll (e.g. 9793a58). Empty = env-only, no image change.'
         type: string
@@ -31,7 +34,6 @@ env:
   CRANE_CLOUD_API: https://api.cranecloud.io
 
 jobs:
-  # ─── Stage 1: Lint + Test ───
   test:
     if: ${{ !inputs.deploy_only }}
     runs-on: ubuntu-latest
@@ -70,27 +72,10 @@ jobs:
         env:
           CUDA_VISIBLE_DEVICES: ""
 
-  # ─── Stage 2: Build & Push Docker Images ───
   build-and-push:
     if: ${{ !inputs.deploy_only }}
     needs: test
     runs-on: ubuntu-latest
-    strategy:
-      # The two images are independent, and fail-fast cancels the sibling the
-      # moment one dies — which reported the CPU build as "cancelled" and hid
-      # whether it was actually healthy while the GPU build was broken. Let both
-      # finish so each variant's status means what it says.
-      fail-fast: false
-      matrix:
-        include:
-          - variant: gpu
-            dockerfile: deploy/Dockerfile
-            image: optiscan-ai
-            tag: latest
-          - variant: cpu
-            dockerfile: deploy/Dockerfile.cpu
-            image: optiscan-ai
-            tag: cpu
     steps:
       - uses: actions/checkout@v7
         with:
@@ -151,35 +136,118 @@ jobs:
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ${{ steps.docker_auth.outputs.username }}/${{ matrix.image }}
+          images: ${{ steps.docker_auth.outputs.username }}/optiscan-ai
           tags: |
-            type=raw,value=${{ matrix.tag }}
-            type=sha,prefix=${{ matrix.tag }}-,format=short
+            type=raw,value=cpu
+            type=raw,value=latest
+            type=sha,prefix=cpu-,format=short
 
       - name: Build and push
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: ${{ matrix.dockerfile }}
+          file: deploy/Dockerfile.cpu
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.variant }}
-          cache-to: type=gha,scope=${{ matrix.variant }},mode=max
+          cache-from: type=gha,scope=cpu
+          cache-to: type=gha,scope=cpu,mode=max
 
       - name: Verify image
         env:
-          IMAGE_REF: ${{ steps.docker_auth.outputs.username }}/${{ matrix.image }}:${{ matrix.tag }}
+          IMAGE_REF: ${{ steps.docker_auth.outputs.username }}/optiscan-ai:cpu
         run: docker pull "$IMAGE_REF"
 
-  # ─── Stage 3: Deploy to Crane Cloud (RENU) ───
-  deploy-crane-cloud:
-    needs: build-and-push
-    if: always() && (needs.build-and-push.result == 'success' || inputs.deploy_only)
+  build-and-push-gpu:
+    if: ${{ !inputs.deploy_only && inputs.include_gpu }}
+    needs: test
     runs-on: ubuntu-latest
     steps:
-      # The deploy job runs on its own runner, so it must check out the repo to
-      # get .github/scripts/crane_deploy.py. lfs:false skips the big model blobs.
+      - uses: actions/checkout@v7
+        with:
+          lfs: false
+
+      - name: Smudge LFS weights into the build context
+        env:
+          EXPECTED_MODEL_SHA256: 9b925c8173124605fb92acca2d8c762ea72e242bfda46b2f69bdfd592076af26
+          EXPECTED_GATE_SHA256: b3642843993da60258b0960a0ee5b9e3479361f43d827cc9bc602a49852d5399
+          HF_SPACE_BASE: https://huggingface.co/spaces/landwind22/optiscanai/resolve/main
+        run: |
+          git lfs pull || true
+          verify_or_fetch() {
+            local rel="$1"
+            local expected_sha="$2"
+            local sz
+            sz=$(stat -c%s "$rel")
+            if [ "$sz" -lt 10000 ]; then
+              echo "${rel} is an LFS pointer (${sz} bytes) — downloading verified artifact from ${HF_SPACE_BASE}/${rel}"
+              tmp_file="$(mktemp "${rel}.XXXXXX")"
+              curl -fsSL --retry 3 -o "$tmp_file" "${HF_SPACE_BASE}/${rel}"
+              printf '%s  %s\n' "$expected_sha" "$tmp_file" | sha256sum -c -
+              mv "$tmp_file" "$rel"
+            else
+              printf '%s  %s\n' "$expected_sha" "$rel" | sha256sum -c -
+            fi
+            ls -lh "$rel"
+          }
+          verify_or_fetch "models/model_vignn_rank1.pth" "${EXPECTED_MODEL_SHA256}"
+          verify_or_fetch "weights/fundus_gate.pth" "${EXPECTED_GATE_SHA256}"
+
+      - name: Sanitize Docker Hub credentials
+        id: docker_auth
+        env:
+          RAW_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          RAW_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          USER="$(printf '%s' "$RAW_USER" | tr -d '[:space:]')"
+          TOKEN="$(printf '%s' "$RAW_TOKEN" | tr -d '[:space:]')"
+          if [ -z "$USER" ] || [ -z "$TOKEN" ]; then
+            echo "::error::DOCKERHUB_USERNAME or DOCKERHUB_TOKEN secret is empty"
+            exit 1
+          fi
+          echo "::add-mask::${TOKEN}"
+          printf 'username=%s\n' "$USER" >> "$GITHUB_OUTPUT"
+          printf 'DOCKERHUB_TOKEN=%s\n' "$TOKEN" >> "$GITHUB_ENV"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ steps.docker_auth.outputs.username }}
+          password: ${{ env.DOCKERHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.docker_auth.outputs.username }}/optiscan-ai
+          tags: |
+            type=raw,value=gpu
+            type=sha,prefix=gpu-,format=short
+
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=gpu
+          cache-to: type=gha,scope=gpu,mode=max
+
+      - name: Verify image
+        env:
+          IMAGE_REF: ${{ steps.docker_auth.outputs.username }}/optiscan-ai:gpu
+        run: docker pull "$IMAGE_REF"
+
+  deploy-crane-cloud:
+    needs: [build-and-push, build-and-push-gpu]
+    if: ${{ !cancelled() && ((needs.build-and-push.result == 'success' && (!inputs.include_gpu || needs.build-and-push-gpu.result == 'success')) || inputs.deploy_only) }}
+    runs-on: ubuntu-latest
+    steps:
       - uses: actions/checkout@v7
         with:
           lfs: false
@@ -190,9 +258,6 @@ jobs:
           CRANE_PASSWORD: ${{ secrets.CRANE_CLOUD_PASSWORD }}
           CRANE_CPU_APP_ID: ${{ secrets.CRANE_CLOUD_CPU_APP_ID }}
           CRANE_GPU_APP_ID: ${{ secrets.CRANE_CLOUD_GPU_APP_ID }}
-          # Single secret carrying the DB password; pg_isready host/port/user
-          # are derived from it inside crane_deploy.py so they need not be
-          # stored (or committed) separately.
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           LOCAL_LLM__ENABLED: ${{ vars.LOCAL_LLM__ENABLED }}
           LOCAL_LLM__BASE_URL: ${{ vars.LOCAL_LLM__BASE_URL }}
@@ -200,29 +265,24 @@ jobs:
           LOCAL_LLM__EMBEDDING_URL: ${{ vars.LOCAL_LLM__EMBEDDING_URL }}
           LOCAL_LLM__EMBEDDING_MODEL: ${{ vars.LOCAL_LLM__EMBEDDING_MODEL }}
           DEPLOY_ONLY: ${{ inputs.deploy_only }}
+          INCLUDE_GPU: ${{ inputs.include_gpu }}
           REDEPLOY_SHA: ${{ inputs.redeploy_sha }}
         run: |
           set -euo pipefail
 
-          # Normal run: point at the freshly built SHA-pinned tags so Crane Cloud
-          # (which diffs by image string) actually rolls the pod over —
-          # metadata-action publishes them as `<tag>-<sha-7>`.
-          # Deploy-only run: the build was skipped, so those tags don't exist —
-          # leave them empty and PATCH env_vars alone (switch DB, no rebuild),
-          # UNLESS redeploy_sha names an already-built image to re-roll
-          # (rollback / re-attempt a failed deploy without a rebuild).
           if [ "${DEPLOY_ONLY:-false}" != "true" ]; then
             SHA7="${GITHUB_SHA:0:7}"
             export CPU_TAG="landwind/optiscan-ai:cpu-${SHA7}"
-            export GPU_TAG="landwind/optiscan-ai:latest-${SHA7}"
+            if [ "${INCLUDE_GPU:-false}" = "true" ]; then
+              export GPU_TAG="landwind/optiscan-ai:gpu-${SHA7}"
+            fi
           elif [ -n "${REDEPLOY_SHA:-}" ]; then
             export CPU_TAG="landwind/optiscan-ai:cpu-${REDEPLOY_SHA}"
-            export GPU_TAG="landwind/optiscan-ai:latest-${REDEPLOY_SHA}"
+            if [ "${INCLUDE_GPU:-false}" = "true" ]; then
+              export GPU_TAG="landwind/optiscan-ai:gpu-${REDEPLOY_SHA}"
+            fi
           fi
 
-          # Logs in, then PATCHes both apps. Crane Cloud MERGES env_vars on
-          # PATCH, so this asserts the managed-DB config without wiping
-          # MODEL_PATH/DEVICE/etc. DATABASE_URL is never printed.
           python3 .github/scripts/crane_deploy.py
 
       - name: Health check (CPU)

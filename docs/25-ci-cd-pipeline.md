@@ -7,7 +7,7 @@ keepalive, and the SaaS smoke + quantization gates.
 | Workflow | Triggers | What it does |
 | --- | --- | --- |
 | `ml-pipeline.yml` | push/PR to `main`/`dev`, manual | **Lint** (ruff + `black --check`, pinned `black==26.12.0`), **frontend** (`bun install --frozen-lockfile`, lint, build), then **test** (`pytest`, LFS-smudged for model load). The primary quality gate. |
-| `docker-publish.yml` | push to `main`/`dev` (on `deploy/Dockerfile*`, `src/`, `backend/`, `frontend/`, `configs/`, `models/`, …), tags `v*`, manual | Test → build & push GPU + CPU images (matrix `dockerfile: deploy/Dockerfile{,.cpu}`, context = repo root) to Docker Hub → deploy to Crane Cloud. |
+| `docker-publish.yml` | push to `main`/`dev` (on `deploy/Dockerfile.cpu`, `src/`, `backend/`, `frontend/`, `configs/`, `models/`, …), tags `v*`, manual | Test → build & push CPU image (`deploy/Dockerfile.cpu`, tags `cpu`, `latest`, `cpu-<sha-short>`) to Docker Hub → deploy to Crane Cloud. GPU image (`deploy/Dockerfile`, tags `gpu`, `gpu-<sha-short>`) is opt-in via `workflow_dispatch` (`include_gpu=true`). |
 | `security-scan.yml` | push/PR, weekly (Mon 06:00) | `pip-audit` (`requirements.txt`), Trivy image scan (builds `deploy/Dockerfile.cpu`) → SARIF, TruffleHog secrets, SPDX SBOM artifact. |
 | `deploy-hf-spaces.yml` | push to `main`/`dev` (on `src/`, `backend/`, `frontend/`, `deploy/Dockerfile.hf`, `deploy/ollama/**`, `scripts/container/**`, …), manual | Test, stage clean Space bundle (verifying `models/model_vignn_rank1.pth` and `weights/fundus_gate.pth` SHA-256), upload via `hf upload --repo-type space --delete "*"` to `landwind22/optiscanai`, wait for `RUNNING`, and verify `/health` + `/health/ready` + `/api/v1/system/info`. |
 | `hf-keepalive.yml` | cron `0 */6 * * *`, manual | Pings `https://landwind22-optiscanai.hf.space/health` every 6h to keep the `cpu-basic` Space warm. |
@@ -42,5 +42,5 @@ make docker-build && make docker-build-cpu             # images (deploy/Dockerfi
 
 - Editing files under `.github/workflows/` over HTTPS requires the pushing token to carry the `workflow` OAuth scope.
 - Crane Cloud's `PATCH /apps/{id}` `env_vars` is **add-only** — it adds keys but never overwrites one that exists.
-- Model weights are Git LFS; `docker-publish.yml` runs `git lfs pull` before builds, and `deploy-hf-spaces.yml` verifies SHA-256 for both `models/model_vignn_rank1.pth` (`9b925c81...`) and `weights/fundus_gate.pth` (`b3642843...`), falling back to downloading the already-verified artifacts from `landwind22/optiscanai` if the mirror repo lacks LFS objects.
+- Model weights are Git LFS; both `docker-publish.yml` and `deploy-hf-spaces.yml` run `git lfs pull || true` and verify SHA-256 for both `models/model_vignn_rank1.pth` (`9b925c81...`) and `weights/fundus_gate.pth` (`b3642843...`), falling back to downloading the already-verified artifacts from `landwind22/optiscanai` if the mirror repo lacks LFS objects.
 - `black` is pinned identically in CI and `pyproject.toml`; bump them together.

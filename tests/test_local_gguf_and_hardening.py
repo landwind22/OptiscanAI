@@ -974,3 +974,7 @@ def test_ollama_podman_and_hf_space_configuration_invariants():
     assert "::add-mask::" in docker_wf
     assert 'docker pull "$IMAGE_REF"' in docker_wf
     assert "password: ${{ env.DOCKERHUB_TOKEN }}" in docker_wf
+    assert "file: deploy/Dockerfile.cpu" in docker_wf
+    assert "if: ${{ !inputs.deploy_only && inputs.include_gpu }}" in docker_wf
+    assert "needs: [build-and-push, build-and-push-gpu]" in docker_wf
+    assert "!inputs.include_gpu || needs.build-and-push-gpu.result == 'success'" in docker_wf
