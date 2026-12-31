@@ -1,0 +1,588 @@
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import threading
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+
+import numpy as np
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+
+from backend.app.core.config import Settings, settings
+from backend.app.core.voice_pipeline import create_pipeline
+from backend.app.core.voice_screening_session import VoiceScreeningSession
+from backend.app.middleware.load_shedder import EventLoopLagMonitor, EventLoopLoadShedderMiddleware
+from backend.app.middleware.rate_limit import RateLimiterMiddleware
+from backend.app.offline_bundle import OfflineBundleManager
+from backend.app.offline_rag import OfflineRAGPipeline
+from backend.app.routers import analytics, governance, health, offline, payments
+from src.agents import llm
+from src.governance.audit import AuditEventType, AuditTrail
+from src.narrator.guided_narrator import ClinicalGuardrailEngine, GuidedClinicalNarrator
+
+
+@pytest.fixture
+def isolated_llm_cfg(monkeypatch):
+    monkeypatch.setattr(settings.local_llm, "enabled", False)
+    monkeypatch.setattr(settings.local_llm, "prefer_local", True)
+    monkeypatch.setattr(settings.local_llm, "base_url", "http://127.0.0.1:18081/v1")
+    monkeypatch.setattr(settings.local_llm, "model", "Qwen3-8B-Q4_K_M")
+    monkeypatch.setattr(settings.local_llm, "disable_thinking", True)
+    monkeypatch.setattr(settings.local_llm, "cache_ttl_seconds", 300)
+    monkeypatch.setattr(settings.local_llm, "cache_max_entries", 16)
+    monkeypatch.setattr(settings, "gemini_api_key", SecretStr(""))
+    llm.reset_providers()
+    yield settings
+    llm.reset_providers()
+
+
+def test_production_and_staging_reject_weak_jwt_secret():
+    with pytest.raises(ValueError, match="JWT_SECRET"):
+        Settings(environment="production", jwt_secret="short-secret")
+    with pytest.raises(ValueError, match="JWT_SECRET"):
+        Settings(environment="staging", jwt_secret=" " * 40)
+
+
+def test_strip_think_tags_handles_closed_and_unclosed():
+    assert llm._strip_think_tags("<think>internal</think>\nClinical report.") == "Clinical report."
+    assert llm._strip_think_tags("<think>unclosed reasoning") == ""
+
+
+def test_llm_fallback_chain_prefers_local_gguf(isolated_llm_cfg, monkeypatch):
+    monkeypatch.setattr(isolated_llm_cfg.local_llm, "enabled", True)
+    monkeypatch.setattr(isolated_llm_cfg, "gemini_api_key", SecretStr("fake-gemini-key"))
+    assert llm.get_fallback_chain() == ["local_gguf", "gemini", "deterministic_rules"]
+    monkeypatch.setattr(isolated_llm_cfg.local_llm, "prefer_local", False)
+    assert llm.get_fallback_chain() == ["gemini", "local_gguf", "deterministic_rules"]
+
+
+@pytest.mark.asyncio
+async def test_local_gguf_invoke_disables_thinking_caches_and_strips_think(
+    isolated_llm_cfg, monkeypatch
+):
+    monkeypatch.setattr(isolated_llm_cfg.local_llm, "enabled", True)
+    calls = 0
+    captured: dict = {}
+
+    class DummyResp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "model": "Qwen3-8B-Q4_K_M",
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": "<think>step</think>DR detected (88%). Refer urgently."
+                        },
+                    }
+                ],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 8},
+            }
+
+    dummy_client = MagicMock()
+    dummy_client.is_closed = False
+
+    async def fake_post(path, json=None):
+        nonlocal calls
+        calls += 1
+        captured["path"] = path
+        captured["payload"] = json
+        return DummyResp()
+
+    dummy_client.post = fake_post
+    monkeypatch.setattr(llm, "_get_local_client", lambda: dummy_client)
+
+    res1 = await llm.invoke("Summarize findings", max_tokens=200)
+    res2 = await llm.invoke("Summarize findings", max_tokens=200)
+    assert res1["fallback"] is False
+    assert res1["provider"] == "local_gguf"
+    assert res1["text"] == "DR detected (88%). Refer urgently."
+    assert captured["path"] == "/chat/completions"
+    assert captured["payload"]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert res2.get("cached") is True
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_local_gguf_rejects_length_truncation_and_null_tool_args(
+    isolated_llm_cfg, monkeypatch
+):
+    monkeypatch.setattr(isolated_llm_cfg.local_llm, "enabled", True)
+
+    class TruncatedResp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "model": "Qwen3-8B-Q4_K_M",
+                "choices": [{"finish_reason": "length", "message": {"content": "<think>secret"}}],
+            }
+
+    class NullArgsToolResp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "model": "Qwen3-8B-Q4_K_M",
+                "choices": [
+                    {
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "content": None,
+                            "tool_calls": [
+                                {"id": "1", "function": {"name": "check_kg", "arguments": None}}
+                            ],
+                        },
+                    }
+                ],
+            }
+
+    dummy_client = MagicMock()
+    dummy_client.is_closed = False
+    dummy_client.post = AsyncMock(return_value=TruncatedResp())
+    monkeypatch.setattr(llm, "_get_local_client", lambda: dummy_client)
+
+    res = await llm.invoke("Truncate me", max_tokens=64)
+    assert res["fallback"] is True
+    assert res["text"] == ""
+
+    dummy_client.post = AsyncMock(return_value=NullArgsToolResp())
+    res_tool = await llm.invoke("Tool me", tools=[{"name": "check_kg", "description": "d"}])
+    assert res_tool["fallback"] is False
+    assert res_tool["tool_calls"][0]["input"] == {}
+
+
+@pytest.mark.asyncio
+async def test_llm_circuit_breaker_opens_and_short_circuits(isolated_llm_cfg, monkeypatch):
+    monkeypatch.setattr(isolated_llm_cfg.local_llm, "enabled", True)
+    fail_mock = AsyncMock(
+        return_value={"text": "", "tool_calls": [], "fallback": True, "error": "down"}
+    )
+    monkeypatch.setattr(llm, "_invoke_local_gguf", fail_mock)
+
+    for i in range(4):
+        res = await llm.invoke(f"prompt-{i}")
+        assert res["fallback"] is True
+
+    assert fail_mock.await_count == 3
+    assert llm.get_runtime_status()["circuit_breakers"]["local_gguf"]["state"] == "open"
+
+
+@pytest.mark.asyncio
+async def test_local_gguf_falls_back_to_gemini_on_error(isolated_llm_cfg, monkeypatch):
+    monkeypatch.setattr(isolated_llm_cfg.local_llm, "enabled", True)
+    monkeypatch.setattr(isolated_llm_cfg, "gemini_api_key", SecretStr("fake-key"))
+
+    monkeypatch.setattr(
+        llm,
+        "_invoke_local_gguf",
+        AsyncMock(return_value={"text": "", "tool_calls": [], "fallback": True}),
+    )
+    monkeypatch.setattr(
+        llm,
+        "_invoke_gemini",
+        AsyncMock(
+            return_value={
+                "text": "Gemini fallback response",
+                "tool_calls": [],
+                "model": "gemini-3.7-flash",
+                "provider": "gemini",
+                "fallback": False,
+            }
+        ),
+    )
+
+    llm._init_providers()
+    res = await llm.invoke("Test fallback")
+    assert res["provider"] == "gemini"
+    assert res["text"] == "Gemini fallback response"
+
+
+def test_guardrail_grounding_and_priority_preservation():
+    engine = ClinicalGuardrailEngine()
+    res = engine.verify_grounding(
+        "Dr. Smith noted mild dry surface changes indicate follow-up.",
+        detected_codes=set(),
+        detected_names=set(),
+    )
+    assert res["is_grounded"] is True
+    assert res["hallucinated_diseases"] == []
+
+    bad = engine.verify_grounding(
+        "Suspected ODC and CL findings require review.",
+        detected_codes=set(),
+        detected_names=set(),
+    )
+    assert bad["is_grounded"] is False
+    assert "glaucoma" in bad["hallucinated_diseases"]
+    assert "cataract" in bad["hallucinated_diseases"]
+
+    narrator = GuidedClinicalNarrator()
+    em = narrator.generate_grounded_report(
+        [{"code": "CRAO", "name": "Central Retinal Artery Occlusion", "probability": 0.9}],
+        referral_priority="EMERGENCY",
+    )
+    assert em.referral_priority.value == "EMERGENCY"
+    urg = narrator.generate_grounded_report(
+        [{"code": "DR", "name": "Diabetic Retinopathy", "probability": 0.85}],
+        referral_priority="URGENT",
+    )
+    assert urg.referral_priority.value == "URGENT"
+
+
+def test_offline_bundle_blocks_path_traversal(tmp_path: Path):
+    bundles_dir = tmp_path / "bundles"
+    bundles_dir.mkdir()
+    evil = tmp_path / "offline_rag_vevil.tar.gz"
+    evil.write_bytes(b"secret")
+
+    mgr = OfflineBundleManager(index_dir=str(tmp_path / "idx"), bundles_dir=str(bundles_dir))
+    assert mgr._resolve_bundle_path("../evil") is None
+    assert mgr._resolve_bundle_path("../../evil") is None
+    assert mgr._resolve_bundle_path("1.0.0\x00") is None
+
+
+def test_offline_delta_handles_list_manifest_and_rejects_bad_component(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(settings.offline_rag, "enabled", True)
+    monkeypatch.setattr(settings.offline_rag, "index_dir", str(tmp_path))
+
+    class FakeMgr:
+        def get_bundle_info(self):
+            return {
+                "version": "1.1.0",
+                "contents": {
+                    "files": [
+                        {"name": "passages.json", "size_bytes": 100, "sha256": "abc"},
+                        {"name": "embeddings.npy", "size_bytes": 200, "sha256": "def"},
+                    ]
+                },
+            }
+
+    monkeypatch.setattr(offline, "_get_bundle_manager", lambda: FakeMgr())
+    app = FastAPI()
+    app.include_router(offline.router)
+    client = TestClient(app)
+
+    resp = client.post(
+        "/api/v1/offline/bundle/delta",
+        json={"current_version": "1.0.0", "component_hashes": {"passages.json": "abc"}},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert [c["filename"] for c in data["changed_components"]] == ["embeddings.npy"]
+    assert data["total_download_bytes"] == 200
+
+    bad = client.get("/api/v1/offline/bundle/component/bad%00name")
+    assert bad.status_code == 400
+
+
+def test_offline_rag_numpy_cosine_and_llama_server(tmp_path: Path, monkeypatch):
+    passages = [
+        {"id": "p1", "text": "Diabetic retinopathy urgent referral", "metadata": {"code": "DR"}},
+        {"id": "p2", "text": "Benign optic disc drusen observation", "metadata": {"code": "PLQ"}},
+    ]
+    mat = np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32)
+    (tmp_path / "passages.json").write_text(json.dumps(passages))
+    np.save(str(tmp_path / "embeddings.npy"), mat)
+    (tmp_path / "bundle_meta.json").write_text(json.dumps({"version": "1.0.0"}))
+
+    monkeypatch.setattr(settings.local_llm, "enabled", True)
+    monkeypatch.setattr(settings.local_llm, "embedding_url", "http://127.0.0.1:18082/v1")
+
+    class FakeResp:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"data": [{"embedding": [0.99, 0.1]}]}
+
+    import backend.app.offline_rag as offline_rag_mod
+
+    fake_httpx = MagicMock()
+    fake_httpx.get.return_value = FakeResp()
+    fake_httpx.post.return_value = FakeResp()
+    monkeypatch.setattr(offline_rag_mod, "_httpx", fake_httpx)
+
+    pipeline = OfflineRAGPipeline(index_dir=str(tmp_path), similarity_threshold=0.2, cache_size=2)
+    status = pipeline.get_pipeline_status()
+    assert status["loaded"] is True
+    assert status["index_backend"] == "numpy_cosine"
+    assert status["embedder_type"] == "llama_server"
+
+    results = pipeline.search("diabetic retinopathy", top_k=1)
+    assert len(results) == 1
+    assert results[0].passage_id == "p1"
+    call_kwargs = fake_httpx.post.call_args.kwargs
+    assert "Authorization" in call_kwargs["headers"]
+
+
+def test_audit_trail_concurrent_multi_instance_integrity(tmp_path: Path):
+    def worker(idx: int):
+        trail = AuditTrail(log_dir=str(tmp_path))
+        for j in range(15):
+            trail.log_event(AuditEventType.PREDICTION_FLAGGED, f"worker-{idx}", {"seq": j})
+
+    t1 = threading.Thread(target=worker, args=(1,))
+    t2 = threading.Thread(target=worker, args=(2,))
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+
+    verifier = AuditTrail(log_dir=str(tmp_path))
+    assert verifier.verify_integrity() is True
+    assert len(verifier.get_events(limit=50)) == 30
+
+
+@pytest.mark.asyncio
+async def test_governance_audit_endpoints_use_real_audit_methods(tmp_path: Path, monkeypatch):
+    trail = AuditTrail(log_dir=str(tmp_path))
+    trail.log_event(AuditEventType.HUMAN_REVIEW, "dr-test", {"decision": "confirmed"})
+
+    monkeypatch.setattr(
+        "src.governance.audit.AuditTrail",
+        lambda log_dir="logs/audit": AuditTrail(log_dir=str(tmp_path)),
+    )
+    entries = await governance.query_audit_log(event_type="human_review", limit=10)
+    assert entries["total"] == 1
+    integrity = await governance.verify_audit_integrity()
+    assert integrity["integrity_verified"] is True
+
+
+def test_rate_limiter_lru_eviction_and_trusted_proxy_check():
+    app = FastAPI()
+    app.add_middleware(
+        RateLimiterMiddleware,
+        requests_per_minute=2,
+        max_tracked_ips=3,
+        trusted_proxies=frozenset(),
+    )
+
+    @app.get("/health")
+    def health_route():
+        return {"ok": True}
+
+    @app.get("/work")
+    def work():
+        return {"ok": True}
+
+    client = TestClient(app)
+    for _ in range(5):
+        assert client.get("/health").status_code == 200
+    assert client.get("/work", headers={"x-forwarded-for": "1.1.1.1"}).status_code == 200
+    assert client.get("/work", headers={"x-forwarded-for": "2.2.2.2"}).status_code == 200
+    assert client.get("/work", headers={"x-forwarded-for": "3.3.3.3"}).status_code == 429
+
+
+def test_load_shedder_exempts_health_and_sheds_when_lagging():
+    app = FastAPI()
+    monitor = EventLoopLagMonitor(max_lag_ms=50.0, consecutive_threshold=3)
+    monitor._current_lag_ms = 200.0
+    monitor._consecutive_over = 3
+    assert monitor.consecutive_overloaded == 3
+    app.add_middleware(EventLoopLoadShedderMiddleware, monitor=monitor)
+
+    @app.get("/health")
+    def health_route():
+        return {"ok": True}
+
+    @app.get("/predict")
+    def predict_route():
+        return {"ok": True}
+
+    client = TestClient(app)
+    assert client.get("/health").status_code == 200
+    shed = client.get("/predict")
+    assert shed.status_code == 503
+    assert shed.headers["Retry-After"] == "5"
+
+
+@pytest.mark.asyncio
+async def test_device_aware_sla_target_cpu_vs_override(monkeypatch):
+    monkeypatch.setattr(settings, "sla_max_latency_p99_ms", None)
+    monkeypatch.setattr("torch.cuda.is_available", lambda: False)
+    assert health.get_sla_target_p99_ms() == 500.0
+
+    orig_latencies = list(health.health_monitor.latencies)
+    orig_total = health.health_monitor.total
+    orig_errors = health.health_monitor.errors
+    try:
+        health.health_monitor.latencies.clear()
+        health.health_monitor.total = 0
+        health.health_monitor.errors = 0
+        health.health_monitor.record(300.0, success=True)
+
+        data_cpu = await health.model_health()
+        assert data_cpu["sla_target_p99_ms"] == 500.0
+        assert data_cpu["sla_compliant"] is True
+
+        monkeypatch.setattr(settings, "sla_max_latency_p99_ms", 100.0)
+        data_tight = await health.model_health()
+        assert data_tight["sla_target_p99_ms"] == 100.0
+        assert data_tight["sla_compliant"] is False
+    finally:
+        health.health_monitor.latencies.clear()
+        health.health_monitor.latencies.extend(orig_latencies)
+        health.health_monitor.total = orig_total
+        health.health_monitor.errors = orig_errors
+
+
+@pytest.mark.asyncio
+async def test_circuit_breaker_recovers_from_half_open_to_closed():
+    from src.serving.circuit_breaker import CircuitBreaker, CircuitState
+
+    cb = CircuitBreaker(
+        name="recovery_test", failure_threshold=2, recovery_timeout_s=0.0, half_open_max_calls=1
+    )
+
+    async def fail():
+        raise RuntimeError("boom")
+
+    async def succeed():
+        return "ok"
+
+    for _ in range(2):
+        with pytest.raises(RuntimeError):
+            await cb.call(fail)
+    assert cb.state == CircuitState.HALF_OPEN
+    assert await cb.call(succeed) == "ok"
+    assert cb.state == CircuitState.CLOSED
+    assert await cb.call(succeed) == "ok"
+
+
+@pytest.mark.asyncio
+async def test_review_resolve_requires_notes_for_override_and_rejection():
+    from fastapi import HTTPException
+
+    from backend.app.routers import review as review_router
+
+    with pytest.raises(HTTPException) as exc_info:
+        await review_router.resolve_review(
+            "nonexistent",
+            review_router.ReviewDecisionRequest(reviewer="dr-a", decision="rejected", notes="   "),
+        )
+    assert exc_info.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_usage_service_record_event_signature_matches_voice_ws():
+    from backend.app.models.usage_event import UsageEventType
+    from backend.app.services.usage_service import record_event
+
+    added = []
+
+    class FakeDB:
+        def add(self, obj):
+            added.append(obj)
+
+    await record_event(
+        FakeDB(),
+        organization_id="org-1",
+        user_id="user-1",
+        event_type=UsageEventType.SCAN,
+        request_id="scan-1",
+    )
+    assert len(added) == 1
+    assert added[0].request_id == "scan-1"
+
+
+def test_payments_callbacks_fail_closed_in_staging_and_production(monkeypatch):
+    app = FastAPI()
+    app.include_router(payments.router)
+    client = TestClient(app)
+
+    for env in ("staging", "production"):
+        monkeypatch.setattr(settings, "environment", env)
+        monkeypatch.setattr(settings.mobile_money, "mtn_callback_secret", "")
+        assert (
+            client.post("/api/v1/payments/callback/mtn", json={"status": "successful"}).status_code
+            == 503
+        )
+        assert (
+            client.post(
+                "/api/v1/payments/momo/callback/mtn", json={"status": "successful"}
+            ).status_code
+            == 503
+        )
+
+    secret = "test-hmac-secret"
+    monkeypatch.setattr(settings.mobile_money, "mtn_callback_secret", secret)
+    body = b'{"status":"successful"}'
+    bad = client.post(
+        "/api/v1/payments/callback/mtn",
+        content=body,
+        headers={"content-type": "application/json", "x-callback-signature": "wrong"},
+    )
+    assert bad.status_code == 401
+
+    sig = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    good = client.post(
+        "/api/v1/payments/callback/mtn",
+        content=body,
+        headers={"content-type": "application/json", "x-callback-signature": sig},
+    )
+    assert good.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_analytics_excludes_gate_rejections_and_handles_missing_dir(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.setattr(settings, "prediction_log_dir", str(tmp_path / "missing"))
+    empty = await analytics.analytics_summary()
+    assert empty["gate_rejections"] == 0
+
+    log_file = tmp_path / "predictions_2026-12-31.jsonl"
+    rows = [
+        {"event": "gate_rejection", "request_id": "rej-1", "passed": False},
+        {
+            "request_id": "ok-1",
+            "inference_ms": 12.5,
+            "referral_priority": "URGENT",
+            "top_predictions": [{"code": "DR", "probability": 0.9}],
+        },
+    ]
+    log_file.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    monkeypatch.setattr(settings, "prediction_log_dir", str(tmp_path))
+
+    summary = await analytics.analytics_summary()
+    assert summary["total_scans"] == 1
+    assert summary["gate_rejections"] == 1
+    assert summary["avg_inference_ms"] == 12.5
+    assert summary["referral_distribution"] == {"URGENT": 1}
+
+
+def test_voice_pipeline_isolates_buffers_and_preserves_vad_sensitivity():
+    import backend.app.core.voice_pipeline as vp
+    from backend.app.core.vad_engine import VADEngine
+
+    old_vad = vp._global_vad
+    try:
+        vp._global_vad = VADEngine(sensitivity=0.9)
+        s1 = VoiceScreeningSession(session_id="s1", language="en-ug")
+        s2 = VoiceScreeningSession(session_id="s2", language="lg")
+        p1 = create_pipeline(s1)
+        p2 = create_pipeline(s2)
+
+        assert p1.vad.sensitivity == 0.9
+        assert p1.vad._model_lock is p2.vad._model_lock
+        assert p1.asr is not p2.asr
+        assert p1.vad is not p2.vad
+        assert p1.tts is not p2.tts
+        p1.asr.feed_audio(np.zeros(160, dtype=np.float32))
+        assert len(p1.asr._audio_buffer) == 1
+        assert len(p2.asr._audio_buffer) == 0
+    finally:
+        vp._global_vad = old_vad

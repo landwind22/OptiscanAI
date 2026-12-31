@@ -88,9 +88,7 @@ class NATSJetStreamTransport(BaseEventTransport):
             )
             self._connected = False
         except Exception as e:
-            logger.warning(
-                f"Failed to connect to NATS broker at {self.servers} (non-fatal): {e}"
-            )
+            logger.warning(f"Failed to connect to NATS broker at {self.servers} (non-fatal): {e}")
             self._connected = False
 
     async def publish(self, event: EventProtocol) -> None:

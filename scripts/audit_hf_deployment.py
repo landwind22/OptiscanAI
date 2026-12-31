@@ -41,8 +41,8 @@ def make_synthetic_fundus(size: int = 512, valid: bool = True) -> bytes:
         # Retina orange-reddish field
         mask = dist_from_center <= radius
         arr[mask, 0] = 180  # Red
-        arr[mask, 1] = 60   # Green
-        arr[mask, 2] = 25   # Blue
+        arr[mask, 1] = 60  # Green
+        arr[mask, 2] = 25  # Blue
 
         # Optic disc (yellowish-bright spot)
         disc_y, disc_x = cy, cx - int(radius * 0.45)
@@ -139,7 +139,9 @@ class RegressionTester:
             latency = round((time.time() - start_time) * 1000, 2)
             return 0, str(exc), latency
 
-    def record(self, category: str, name: str, passed: bool, status: int, latency: float, details: Any):
+    def record(
+        self, category: str, name: str, passed: bool, status: int, latency: float, details: Any
+    ):
         res = {
             "category": category,
             "test": name,
@@ -161,8 +163,16 @@ class RegressionTester:
         probes = [
             ("/health", "Root Health Liveness", lambda b: b.get("status") == "healthy"),
             ("/health/ready", "Application Readiness Probe", lambda b: b.get("status") == "ready"),
-            ("/health/model", "Vision Model Health Status", lambda b: b.get("sla_compliant") is True),
-            ("/health/gate", "Fundus Gate v2 Model Status", lambda b: b.get("alert_active") is False),
+            (
+                "/health/model",
+                "Vision Model Health Status",
+                lambda b: b.get("sla_compliant") is True,
+            ),
+            (
+                "/health/gate",
+                "Fundus Gate v2 Model Status",
+                lambda b: b.get("alert_active") is False,
+            ),
         ]
         for path, name, validator in probes:
             status, body, latency = self.request(path)
@@ -212,7 +222,11 @@ class RegressionTester:
             method="POST",
             files={"file": ("non_fundus.jpg", bad_img, "image/jpeg")},
         )
-        passed = status == 422 and isinstance(body, dict) and body.get("detail", {}).get("error") == "non_fundus_image"
+        passed = (
+            status == 422
+            and isinstance(body, dict)
+            and body.get("detail", {}).get("error") == "non_fundus_image"
+        )
         self.record(
             "Gate",
             "Pipeline Enforcement: Non-Fundus Blocked (HTTP 422)",
@@ -240,7 +254,12 @@ class RegressionTester:
 
         # 3. Gate status
         status, body, latency = self.request("/api/v1/gate/status")
-        passed = status == 200 and isinstance(body, dict) and body.get("enabled") is True and body.get("learned_model_loaded") is True
+        passed = (
+            status == 200
+            and isinstance(body, dict)
+            and body.get("enabled") is True
+            and body.get("learned_model_loaded") is True
+        )
         self.record(
             "Gate",
             "Quality Gate Operational & Model Status",
@@ -268,7 +287,9 @@ class RegressionTester:
             and "clinical" in body
             and body.get("fundus_gate", {}).get("passed") is True
         )
-        triage_priority = body.get("clinical", {}).get("referral_priority") if isinstance(body, dict) else None
+        triage_priority = (
+            body.get("clinical", {}).get("referral_priority") if isinstance(body, dict) else None
+        )
         num_preds = len(body.get("predictions", [])) if isinstance(body, dict) else 0
         gate_conf = body.get("fundus_gate", {}).get("confidence") if isinstance(body, dict) else 0.0
         self.record(
@@ -302,7 +323,9 @@ class RegressionTester:
             and "authorization_endpoint" in body
             and "launch-ehr" in body.get("capabilities", [])
         )
-        self.record("FHIR", "SMART-on-FHIR .well-known Configuration", passed, status, latency, body)
+        self.record(
+            "FHIR", "SMART-on-FHIR .well-known Configuration", passed, status, latency, body
+        )
 
         # 2. EHR Launch Handshake
         status, body, latency = self.request(
@@ -325,7 +348,14 @@ class RegressionTester:
         status, body, latency = self.request("/api/v1/explain/available")
         passed = status == 200 and isinstance(body, dict) and len(body.get("methods", [])) >= 3
         methods = body.get("methods", []) if isinstance(body, dict) else []
-        self.record("Explainability", "Available Visual Explanation Methods", passed, status, latency, methods)
+        self.record(
+            "Explainability",
+            "Available Visual Explanation Methods",
+            passed,
+            status,
+            latency,
+            methods,
+        )
 
     def test_offline_bundle(self):
         print("\n--- 7. Offline Bundle & Synchronization ---")
@@ -342,7 +372,9 @@ class RegressionTester:
         for path, name in pwa_paths:
             status, body, latency = self.request(path)
             passed = status == 200 and ("<!DOCTYPE html>" in str(body) or "<html" in str(body))
-            self.record("Frontend", name, passed, status, latency, f"Length: {len(str(body))} bytes")
+            self.record(
+                "Frontend", name, passed, status, latency, f"Length: {len(str(body))} bytes"
+            )
 
     def run_all(self):
         start_time = time.time()

@@ -1,5 +1,6 @@
 """Analytics, system info, and reporting endpoints."""
 
+import asyncio
 import json
 import logging
 import platform
@@ -20,11 +21,38 @@ router = APIRouter(prefix="/api/v1", tags=["analytics"])
 @router.get("/system/info")
 async def system_info():
     """Deployment and system information for the platform dashboard."""
+    from backend.app.routers.health import get_sla_target_p99_ms
+    from src.agents import llm as agent_llm
+
     gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else None
     gpu_memory = None
     if torch.cuda.is_available():
         mem = torch.cuda.get_device_properties(0).total_memory
         gpu_memory = f"{mem / (1024**3):.1f} GB"
+
+    local_health = await agent_llm.check_local_llm_health()
+    embed_health = await agent_llm.check_embedding_health()
+    llm_runtime = await asyncio.to_thread(agent_llm.get_runtime_status)
+
+    offline_info: dict = {"enabled": settings.offline_rag.enabled, "loaded": False}
+    if settings.offline_rag.enabled:
+        try:
+            from backend.app.offline_rag import OfflineRAGPipeline
+
+            def _get_rag_status() -> dict:
+                return OfflineRAGPipeline.get_instance().get_pipeline_status()
+
+            pipe_status = await asyncio.to_thread(_get_rag_status)
+            offline_info = {
+                "enabled": True,
+                "loaded": bool(pipe_status.get("loaded")),
+                "num_passages": pipe_status.get("num_passages", 0),
+                "embedder_type": pipe_status.get("embedder_type", "none"),
+                "index_backend": pipe_status.get("index_backend", "none"),
+                "embed_dim": pipe_status.get("embed_dim", 0),
+            }
+        except Exception as exc:
+            offline_info["error"] = type(exc).__name__
 
     return {
         "platform": {
@@ -52,7 +80,21 @@ async def system_info():
             "gpu": gpu_name,
             "gpu_memory": gpu_memory,
             "device": str(model_service.device) if model_service.device else "not initialized",
+            "sla_target_p99_ms": get_sla_target_p99_ms(),
         },
+        "local_llm": {
+            "enabled": settings.local_llm.enabled,
+            "prefer_local": settings.local_llm.prefer_local,
+            "active_provider": llm_runtime["active_provider"],
+            "active_model": llm_runtime["active_model"],
+            "reachable": bool(local_health.get("reachable")),
+            "embedding_reachable": bool(embed_health.get("reachable")),
+            "embedding_model": settings.local_llm.embedding_model,
+            "fallback_chain": llm_runtime["fallback_chain"],
+            "circuit_breakers": llm_runtime["circuit_breakers"],
+            "cache": llm_runtime["cache"],
+        },
+        "offline_rag": offline_info,
         "capabilities": {
             "explainability_methods": ["GradCAM", "LIME", "SHAP", "Integrated Gradients", "ELI5"],
             "clinical_reasoning": True,
@@ -60,6 +102,8 @@ async def system_info():
             "human_review": True,
             "audit_trail": True,
             "drift_detection": True,
+            "local_gguf": settings.local_llm.enabled,
+            "offline_rag": settings.offline_rag.enabled,
         },
         "compliance": {
             "eu_ai_act": "conformity_ready",
@@ -80,6 +124,7 @@ async def analytics_summary():
         return {
             "total_scans": 0,
             "today_scans": 0,
+            "gate_rejections": 0,
             "avg_inference_ms": 0,
             "referral_distribution": {},
             "top_detected_diseases": [],
@@ -88,6 +133,7 @@ async def analytics_summary():
 
     total_scans = 0
     today_scans = 0
+    gate_rejections = 0
     inference_times = []
     referral_counts: dict[str, int] = {}
     disease_counts: dict[str, int] = {}
@@ -102,6 +148,9 @@ async def analytics_summary():
                 continue
             try:
                 entry = json.loads(line)
+                if entry.get("event") == "gate_rejection":
+                    gate_rejections += 1
+                    continue
                 total_scans += 1
                 day_count += 1
                 if date_str == today:
@@ -123,6 +172,7 @@ async def analytics_summary():
     return {
         "total_scans": total_scans,
         "today_scans": today_scans,
+        "gate_rejections": gate_rejections,
         "avg_inference_ms": round(avg_inference, 2),
         "referral_distribution": referral_counts,
         "top_detected_diseases": [{"code": code, "count": count} for code, count in top_diseases],

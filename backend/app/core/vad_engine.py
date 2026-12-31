@@ -7,6 +7,7 @@ events. Supports barge-in detection during TTS playback.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from dataclasses import dataclass
 
@@ -63,6 +64,7 @@ class VADEngine:
         self._threshold = 0.3 + (1.0 - sensitivity) * 0.4  # Map to [0.3, 0.7]
 
         self._model = None
+        self._model_lock = threading.Lock()
         self._is_speaking = False
         self._speech_start_time: float = 0.0
         self._silence_start_time: float = 0.0
@@ -166,7 +168,8 @@ class VADEngine:
                 return 0.0
             # Silero expects specific chunk sizes
             chunk_size = min(len(tensor), 1536)
-            prob = self._model(tensor[:chunk_size], self.sample_rate).item()
+            with self._model_lock:
+                prob = self._model(tensor[:chunk_size], self.sample_rate).item()
             return prob
 
         # Energy-based fallback
@@ -179,6 +182,9 @@ class VADEngine:
         self._speech_start_time = 0
         self._silence_start_time = 0
         self._frames_since_speech = 0
+        if self._model is not None and hasattr(self._model, "reset_states"):
+            with self._model_lock:
+                self._model.reset_states()
 
     @property
     def is_speaking(self) -> bool:

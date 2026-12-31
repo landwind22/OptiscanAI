@@ -1,18 +1,19 @@
 """Prediction router - image upload, fundus gating, and inference."""
 
-import io
+import asyncio
 import logging
 import uuid
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
-from PIL import Image
 
 from backend.app.core.auth import TokenPayload, get_current_user
 from backend.app.core.config import settings
 from backend.app.core.model_service import model_service
 from backend.app.core.prediction_logger import prediction_logger
 from backend.app.core.quota import check_scan_quota_inline, record_scan_usage
+from backend.app.core.uploads import read_upload_bounded, validate_and_open_image
+from backend.app.routers.health import health_monitor
 
 logger = logging.getLogger(__name__)
 
@@ -34,32 +35,8 @@ async def predict(
     2. Statistical: channel histograms, red dominance, dark border, center brightness
     3. Post-inference OOD: flags results if model confidence is near-zero across all diseases
     """
-    if not file.content_type or not file.content_type.startswith("image/"):
-        raise HTTPException(400, "File must be an image (JPEG/PNG)")
-
-    contents = await file.read()
-    if len(contents) > settings.max_upload_size:
-        raise HTTPException(
-            413, f"File too large (max {settings.max_upload_size // 1024 // 1024}MB)"
-        )
-
-    # Validate image magic bytes (JPEG: FFD8FF, PNG: 89504E47)
-    if len(contents) < 4:
-        raise HTTPException(400, "File too small to be a valid image")
-    header = contents[:4]
-    if not (header[:2] == b"\xff\xd8" or header[:4] == b"\x89PNG"):
-        raise HTTPException(400, "Unsupported image format. Only JPEG and PNG are accepted.")
-
-    try:
-        image = Image.open(io.BytesIO(contents))
-        image.verify()  # Check structural integrity
-        image = Image.open(io.BytesIO(contents))  # Re-open after verify
-    except (OSError, SyntaxError) as e:
-        logger.warning("Invalid image upload: %s", str(e))
-        raise HTTPException(400, "Invalid or corrupted image file.")
-
-    if image.width < 32 or image.height < 32:
-        raise HTTPException(400, "Image too small (min 32x32)")
+    contents = await read_upload_bounded(file, settings.max_upload_size)
+    image = validate_and_open_image(contents)
 
     # ── Quota enforcement (when billing is enabled) ──
     billing_ctx = await check_scan_quota_inline(request, response) if request is not None else None
@@ -67,7 +44,7 @@ async def predict(
     # ── Fundus image gating (pre-inference) ──
     from src.data.fundus_gate_v2 import gate_image, gate_predictions
 
-    gate_result = gate_image(image)
+    gate_result = await asyncio.to_thread(gate_image, image)
     if not gate_result.passed:
         logger.info(
             "Image rejected by fundus gate v2 (%s): %s",
@@ -104,7 +81,7 @@ async def predict(
             "checks": gate_result.checks,
         }
         # V2 fields
-        if hasattr(gate_result, "fundus_confidence"):
+        if hasattr(gate_result, "fused_confidence"):
             detail["fundus_confidence"] = gate_result.fused_confidence
         if hasattr(gate_result, "failed_checks") and gate_result.failed_checks:
             detail["failed_checks"] = gate_result.failed_checks
@@ -117,7 +94,12 @@ async def predict(
         raise HTTPException(422, detail=detail)
 
     # ── Model inference ──
-    result = model_service.predict(image, threshold=threshold)
+    try:
+        result = await asyncio.to_thread(model_service.predict, image, threshold=threshold)
+        health_monitor.record(latency_ms=float(result.get("inference_ms", 0.0)), success=True)
+    except Exception:
+        health_monitor.record(latency_ms=0.0, success=False)
+        raise
 
     # ── Post-inference OOD check ──
     ood_result = gate_predictions(

@@ -33,7 +33,9 @@ class ConformalTriageDecision:
     case_id: Optional[str]
     prediction_set: List[str]
     set_size: int
-    triage_level: str  # "ROUTINE", "TARGETED_PATHOLOGY", "AMBIGUOUS_REFERRAL", "ABSTAIN_MANDATORY_REVIEW"
+    triage_level: (
+        str  # "ROUTINE", "TARGETED_PATHOLOGY", "AMBIGUOUS_REFERRAL", "ABSTAIN_MANDATORY_REVIEW"
+    )
     max_probability: float
     abstain: bool
     rationale: str
@@ -98,9 +100,7 @@ class ConformalRetinalTriage:
         n, k = cal_probs.shape
 
         if k != self.num_classes:
-            raise ValueError(
-                f"cal_probs has {k} classes, but engine expected {self.num_classes}"
-            )
+            raise ValueError(f"cal_probs has {k} classes, but engine expected {self.num_classes}")
         if n == 0:
             raise ValueError("Calibration set is empty")
 
@@ -181,11 +181,7 @@ class ConformalRetinalTriage:
 
         prediction_sets: List[List[str]] = []
         for i in range(m):
-            included = [
-                self.class_names[c]
-                for c in range(k)
-                if probs[i, c] >= thresholds[c]
-            ]
+            included = [self.class_names[c] for c in range(k) if probs[i, c] >= thresholds[c]]
             prediction_sets.append(included)
 
         return prediction_sets
@@ -225,9 +221,7 @@ class ConformalRetinalTriage:
             else:
                 level = "AMBIGUOUS_REFERRAL"
                 abstain = False
-                rationale = (
-                    f"Multi-pathology co-occurrence set {pset}; priority referral for comprehensive grading."
-                )
+                rationale = f"Multi-pathology co-occurrence set {pset}; priority referral for comprehensive grading."
 
             decisions.append(
                 ConformalTriageDecision(
@@ -273,9 +267,7 @@ class ConformalRetinalTriage:
 
         empirical_coverage = float(covered_count / max(n, 1))
         avg_set_size = float(np.mean(set_sizes))
-        abstention_rate = float(
-            np.mean([s > self.max_set_size_for_auto_triage for s in set_sizes])
-        )
+        abstention_rate = float(np.mean([s > self.max_set_size_for_auto_triage for s in set_sizes]))
         singleton_rate = float(np.mean([s == 1 for s in set_sizes]))
         empty_rate = float(np.mean([s == 0 for s in set_sizes]))
 
@@ -299,9 +291,7 @@ class ConformalRetinalTriage:
             "alpha": self.alpha,
             "max_set_size_for_auto_triage": self.max_set_size_for_auto_triage,
             "q_hat": self.q_hat,
-            "class_q_hats": (
-                self.class_q_hats.tolist() if self.class_q_hats is not None else None
-            ),
+            "class_q_hats": (self.class_q_hats.tolist() if self.class_q_hats is not None else None),
             "calibration_sample_size": self.calibration_sample_size,
             "is_calibrated": self.is_calibrated,
         }

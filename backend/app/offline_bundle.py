@@ -240,7 +240,13 @@ class OfflineBundleManager:
         if index_path.exists():
             required.append(("index.faiss", index_path))
 
-        self._index_dir / "bundle_meta.json"
+        npy_path = self._index_dir / "embeddings.npy"
+        if npy_path.exists():
+            required.append(("embeddings.npy", npy_path))
+
+        meta_path = self._index_dir / "bundle_meta.json"
+        if meta_path.exists():
+            required.append(("bundle_meta.json", meta_path))
 
         # Collect optional embedder files
         embedder_files: List[Tuple[str, Path]] = []
@@ -295,17 +301,18 @@ class OfflineBundleManager:
                     )
                     manifest.total_size_bytes += size
 
-                # Write bundle_meta.json
-                version_meta = {
-                    "version": version,
-                    "created_at": manifest.created_at,
-                    "passages_count": passages_count,
-                    "app_version": settings.app_version,
-                }
-                meta_bytes = json.dumps(version_meta, indent=2).encode()
-                info = tarfile.TarInfo(name="bundle_meta.json")
-                info.size = len(meta_bytes)
-                tar.addfile(info, io.BytesIO(meta_bytes))
+                has_meta_entry = any(arcname == "bundle_meta.json" for arcname, _ in all_entries)
+                if not has_meta_entry:
+                    version_meta = {
+                        "version": version,
+                        "created_at": manifest.created_at,
+                        "passages_count": passages_count,
+                        "app_version": settings.app_version,
+                    }
+                    meta_bytes = json.dumps(version_meta, indent=2).encode()
+                    info = tarfile.TarInfo(name="bundle_meta.json")
+                    info.size = len(meta_bytes)
+                    tar.addfile(info, io.BytesIO(meta_bytes))
 
                 # Write manifest inside archive
                 manifest_bytes = json.dumps(manifest.to_dict(), indent=2).encode()
@@ -518,16 +525,24 @@ class OfflineBundleManager:
         return versions[0]["version"] if versions else None
 
     def _resolve_bundle_path(self, version: Optional[str]) -> Optional[Path]:
-        """Resolve a version string to a bundle file path."""
+        """Resolve a validated semver version string inside bundles_dir."""
         if version is None:
             versions = self.list_versions()
             if not versions:
                 return None
             return Path(versions[0]["path"])
 
+        if "/" in version or "\\" in version or ".." in version or "\x00" in version:
+            return None
+        try:
+            major, minor, patch = parse_semver(version)
+        except ValueError:
+            return None
+        clean_version = format_semver(major, minor, patch)
+        bundles_root = self._bundles_dir.resolve()
         for ext in (".tar.gz", ".tar.zst"):
-            candidate = self._bundles_dir / f"{self.BUNDLE_PREFIX}{version}{ext}"
-            if candidate.exists():
+            candidate = (bundles_root / f"{self.BUNDLE_PREFIX}{clean_version}{ext}").resolve()
+            if candidate.parent == bundles_root and candidate.exists():
                 return candidate
         return None
 

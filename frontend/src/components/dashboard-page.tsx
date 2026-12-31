@@ -4,47 +4,76 @@ import { useQuery } from "@tanstack/react-query";
 import { fetchHealth, fetchModelHealth, fetchAnalytics, fetchSystemInfo } from "@/lib/api";
 import { useAppStore } from "@/stores/app-store";
 
-function StatCard({ label, value, unit, trend, color = "teal" }: {
-  label: string; value: string | number; unit?: string; trend?: string; color?: string;
+function StatCard({
+  label,
+  value,
+  unit,
+  color = "teal",
+}: {
+  label: string;
+  value: string | number;
+  unit?: string;
+  color?: string;
 }) {
   const colors: Record<string, string> = {
-    teal: "border-teal-200 bg-teal-50/50",
-    blue: "border-blue-200 bg-blue-50/50",
-    amber: "border-amber-200 bg-amber-50/50",
-    red: "border-red-200 bg-red-50/50",
-    emerald: "border-emerald-200 bg-emerald-50/50",
+    teal: "border-teal-300 bg-teal-50 text-teal-950",
+    blue: "border-sky-300 bg-sky-50 text-sky-950",
+    amber: "border-amber-300 bg-amber-50 text-amber-950",
+    emerald: "border-emerald-300 bg-emerald-50 text-emerald-950",
   };
   return (
-    <div className={`rounded-xl border p-3 sm:p-4 ${colors[color] ?? colors.teal}`}>
-      <div className="text-xs font-medium text-slate-700 mb-1">{label}</div>
-      <div className="flex items-baseline gap-1">
-        <span className="text-xl sm:text-2xl font-bold text-slate-900">{value}</span>
-        {unit && <span className="text-xs text-slate-600 font-medium">{unit}</span>}
+    <div className={`rounded-2xl border-2 p-4 ${colors[color] ?? colors.teal}`}>
+      <div className="text-xs font-bold opacity-80 mb-1">{label}</div>
+      <div className="flex items-baseline gap-1.5 tabular-nums">
+        <span className="text-2xl font-extrabold">{value}</span>
+        {unit && <span className="text-xs font-bold opacity-75">{unit}</span>}
       </div>
-      {trend && <div className="text-xs text-emerald-700 mt-1 font-medium">{trend}</div>}
     </div>
   );
 }
 
 function SkeletonCard() {
   return (
-    <div className="rounded-xl border border-slate-200 p-3 sm:p-4 space-y-2">
-      <div className="skeleton h-3 w-20" />
+    <div className="card-tactile p-4 space-y-2">
+      <div className="skeleton h-3.5 w-20" />
       <div className="skeleton h-7 w-16" />
     </div>
   );
 }
 
-function ComplianceBadge({ label, status }: { label: string; status: string }) {
-  const isReady = status === "conformity_ready" || status === "true" || status === true as unknown as string;
+function ComplianceRow({ label, status }: { label: string; status: string | boolean }) {
+  const isReady = status === "conformity_ready" || status === "true" || status === true;
+  const text =
+    typeof status === "boolean"
+      ? status
+        ? "Active"
+        : "Inactive"
+      : status.replace(/_/g, " ");
   return (
-    <div className="flex items-center gap-2 py-1.5">
-      <span className={`w-2 h-2 rounded-full shrink-0 ${isReady ? "bg-emerald-400" : "bg-amber-400"}`} />
-      <span className="text-xs sm:text-sm text-slate-600 flex-1">{label}</span>
-      <span className={`text-[10px] sm:text-xs font-medium px-2 py-0.5 rounded-full ${
-        isReady ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"
-      }`}>
-        {typeof status === "boolean" ? (status ? "Active" : "Inactive") : status.replace(/_/g, " ")}
+    <div className="flex items-center gap-2.5 py-2 border-b border-slate-100 last:border-0">
+      <span
+        className={`w-5 h-5 rounded-full shrink-0 flex items-center justify-center ${
+          isReady ? "bg-emerald-600 text-white" : "bg-amber-600 text-white"
+        }`}
+        aria-hidden="true"
+      >
+        <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
+          <path
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            d={isReady ? "M5 13l4 4L19 7" : "M12 8v4m0 4h.01"}
+          />
+        </svg>
+      </span>
+      <span className="text-sm text-slate-700 font-medium flex-1">{label}</span>
+      <span
+        className={`text-xs font-bold px-2.5 py-0.5 rounded-full border ${
+          isReady
+            ? "bg-emerald-50 text-emerald-900 border-emerald-300"
+            : "bg-amber-50 text-amber-900 border-amber-300"
+        }`}
+      >
+        {text}
       </span>
     </div>
   );
@@ -53,25 +82,39 @@ function ComplianceBadge({ label, status }: { label: string; status: string }) {
 export function DashboardPage() {
   const { scanHistory } = useAppStore();
   const health = useQuery({ queryKey: ["health"], queryFn: fetchHealth, refetchInterval: 10_000 });
-  const modelHealth = useQuery({ queryKey: ["model-health"], queryFn: fetchModelHealth, refetchInterval: 15_000 });
-  const analytics = useQuery({ queryKey: ["analytics"], queryFn: fetchAnalytics, refetchInterval: 30_000 });
-  const sysInfo = useQuery({ queryKey: ["system-info"], queryFn: fetchSystemInfo, staleTime: 60_000 });
+  const modelHealth = useQuery({
+    queryKey: ["model-health"],
+    queryFn: fetchModelHealth,
+    refetchInterval: 15_000,
+  });
+  const analytics = useQuery({
+    queryKey: ["analytics"],
+    queryFn: fetchAnalytics,
+    refetchInterval: 30_000,
+  });
+  const sysInfo = useQuery({
+    queryKey: ["system-info"],
+    queryFn: fetchSystemInfo,
+    staleTime: 60_000,
+  });
+
+  const slaTarget = modelHealth.data?.sla_target_p99_ms ?? sysInfo.data?.infrastructure.sla_target_p99_ms ?? 500;
+  const localReady = sysInfo.data?.local_llm?.reachable;
+  const ragReady = sysInfo.data?.offline_rag?.loaded;
 
   return (
-    <div className="space-y-4 sm:space-y-6 animate-fade-in">
-      {/* Header */}
+    <div className="space-y-5 sm:space-y-6 animate-fade-in">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-800">Dashboard</h1>
-          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Clinical screening platform overview
+          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Dashboard</h1>
+          <p className="text-sm text-slate-600 mt-0.5">
+            Clinical screening platform overview and live model status
           </p>
         </div>
-        <Link
-          href="/app/screening"
-          className="px-4 py-2.5 bg-teal-700 text-white rounded-lg font-semibold text-sm
-                     hover:bg-teal-800 active:bg-teal-900 transition-colors shadow-sm w-full sm:w-auto inline-flex items-center justify-center min-h-[44px]"
-        >
+        <Link href="/app/screening" className="btn-tactile btn-tactile-primary w-full sm:w-auto">
+          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+          </svg>
           New Screening
         </Link>
       </div>
@@ -89,122 +132,200 @@ export function DashboardPage() {
           <>
             <StatCard label="Total Scans" value={analytics.data?.total_scans ?? 0} color="teal" />
             <StatCard label="Today" value={analytics.data?.today_scans ?? 0} unit="scans" color="blue" />
-            <StatCard label="Avg Inference" value={analytics.data?.avg_inference_ms?.toFixed(1) ?? "0"} unit="ms" color="emerald" />
+            <StatCard
+              label="Avg Inference"
+              value={analytics.data?.avg_inference_ms?.toFixed(1) ?? "0"}
+              unit="ms"
+              color="emerald"
+            />
             <StatCard label="Diseases" value={health.data?.diseases_count ?? 45} color="amber" />
           </>
         )}
       </div>
 
+      {sysInfo.data && (
+        <div className="card-tactile px-4 sm:px-5 py-3.5 flex flex-wrap items-center gap-3 justify-between">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span
+              className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full border ${
+                localReady || (sysInfo.data.local_llm?.active_provider && sysInfo.data.local_llm.active_provider !== "none")
+                  ? "bg-emerald-50 text-emerald-900 border-emerald-300"
+                  : "bg-amber-50 text-amber-900 border-amber-300"
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  localReady || (sysInfo.data.local_llm?.active_provider && sysInfo.data.local_llm.active_provider !== "none")
+                    ? "bg-emerald-600"
+                    : "bg-amber-600"
+                }`}
+              />
+              LLM:{" "}
+              {localReady
+                ? sysInfo.data.local_llm?.active_model
+                : sysInfo.data.local_llm?.active_provider === "gemini"
+                  ? sysInfo.data.local_llm.active_model
+                  : "Fallback Rules"}
+            </span>
+            <span
+              className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full border ${
+                ragReady
+                  ? "bg-sky-50 text-sky-900 border-sky-300"
+                  : sysInfo.data.offline_rag?.enabled
+                    ? "bg-amber-50 text-amber-900 border-amber-300"
+                    : "bg-slate-100 text-slate-700 border-slate-300"
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  ragReady
+                    ? "bg-sky-600"
+                    : sysInfo.data.offline_rag?.enabled
+                      ? "bg-amber-600"
+                      : "bg-slate-500"
+                }`}
+              />
+              Offline RAG:{" "}
+              {ragReady
+                ? `${sysInfo.data.offline_rag?.num_passages ?? 0} passages`
+                : sysInfo.data.offline_rag?.enabled
+                  ? "Not Loaded"
+                  : "Disabled"}
+            </span>
+          </div>
+          <Link href="/app/system" className="text-xs font-bold text-teal-800 hover:underline">
+            Inspect Runtime
+          </Link>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
         {/* Model Performance */}
-        <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 overflow-hidden">
-          <div className="px-4 sm:px-5 py-3 sm:py-4 border-b border-slate-100 flex items-center justify-between">
-            <h2 className="font-semibold text-sm sm:text-base text-slate-800">Model Performance</h2>
+        <section className="lg:col-span-2 card-tactile">
+          <div className="px-5 py-4 border-b-2 border-slate-200 flex items-center justify-between gap-2 bg-slate-50">
+            <h2 className="font-bold text-base text-slate-900">Model Performance</h2>
             {modelHealth.data && (
-              <span className={`text-[10px] sm:text-xs px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full font-medium ${
-                modelHealth.data.sla_compliant
-                  ? "bg-emerald-100 text-emerald-700"
-                  : "bg-red-100 text-red-700"
-              }`}>
-                SLA {modelHealth.data.sla_compliant ? "OK" : "Violated"}
+              <span
+                className={`text-xs px-3 py-1 rounded-full font-bold border tabular-nums ${
+                  modelHealth.data.sla_compliant
+                    ? "bg-emerald-50 text-emerald-900 border-emerald-300"
+                    : "bg-red-50 text-red-900 border-red-300"
+                }`}
+              >
+                SLA {modelHealth.data.sla_compliant ? "OK" : "Alert"} · p99 ≤ {Math.round(slaTarget)}ms
               </span>
             )}
           </div>
-          <div className="p-4 sm:p-5">
+          <div className="p-5">
             {modelHealth.isLoading ? (
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4 sm:gap-6">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-5">
                 {[1, 2, 3, 4].map((i) => (
                   <div key={i} className="text-center space-y-2">
                     <div className="skeleton h-8 w-20 mx-auto" />
-                    <div className="skeleton h-3 w-16 mx-auto" />
+                    <div className="skeleton h-3.5 w-16 mx-auto" />
                   </div>
                 ))}
               </div>
             ) : modelHealth.data ? (
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4 sm:gap-6">
-                <div className="text-center">
-                  <div className="text-xl sm:text-2xl font-bold text-slate-800">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-5">
+                <div className="text-center tabular-nums">
+                  <div className="text-2xl font-extrabold text-slate-900">
                     {modelHealth.data.latency_p50_ms.toFixed(1)}
-                    <span className="text-xs font-normal text-slate-600 ml-0.5">ms</span>
+                    <span className="text-xs font-bold text-slate-600 ml-0.5">ms</span>
                   </div>
-                  <div className="text-xs text-slate-600 mt-1 font-medium">Latency P50</div>
+                  <div className="text-xs text-slate-600 mt-1 font-bold">Latency P50</div>
                 </div>
-                <div className="text-center">
-                  <div className="text-xl sm:text-2xl font-bold text-slate-800">
+                <div className="text-center tabular-nums">
+                  <div className="text-2xl font-extrabold text-slate-900">
                     {modelHealth.data.latency_p95_ms.toFixed(1)}
-                    <span className="text-xs font-normal text-slate-600 ml-0.5">ms</span>
+                    <span className="text-xs font-bold text-slate-600 ml-0.5">ms</span>
                   </div>
-                  <div className="text-xs text-slate-600 mt-1 font-medium">Latency P95</div>
+                  <div className="text-xs text-slate-600 mt-1 font-bold">Latency P95</div>
                 </div>
-                <div className="text-center">
-                  <div className="text-xl sm:text-2xl font-bold text-slate-800">
-                    {modelHealth.data.throughput_rps.toFixed(1)}
-                    <span className="text-xs font-normal text-slate-600 ml-0.5">rps</span>
+                <div className="text-center tabular-nums">
+                  <div className="text-2xl font-extrabold text-slate-900">
+                    {modelHealth.data.throughput_rps.toFixed(2)}
+                    <span className="text-xs font-bold text-slate-600 ml-0.5">rps</span>
                   </div>
-                  <div className="text-xs text-slate-600 mt-1 font-medium">Throughput</div>
+                  <div className="text-xs text-slate-600 mt-1 font-bold">Throughput</div>
                 </div>
-                <div className="text-center">
-                  <div className={`text-xl sm:text-2xl font-bold ${
-                    modelHealth.data.error_rate > 0.01 ? "text-red-600" : "text-emerald-700"
-                  }`}>
+                <div className="text-center tabular-nums">
+                  <div
+                    className={`text-2xl font-extrabold ${
+                      modelHealth.data.error_rate > 0.01 ? "text-red-700" : "text-emerald-700"
+                    }`}
+                  >
                     {(modelHealth.data.error_rate * 100).toFixed(2)}%
                   </div>
-                  <div className="text-xs text-slate-600 mt-1 font-medium">Error Rate</div>
+                  <div className="text-xs text-slate-600 mt-1 font-bold">Error Rate</div>
                 </div>
               </div>
             ) : (
-              <div className="text-sm text-slate-600 font-medium text-center py-6">Loading metrics...</div>
-            )}
-
-            {/* Referral Distribution */}
-            {analytics.data?.referral_distribution && Object.keys(analytics.data.referral_distribution).length > 0 && (
-              <div className="mt-4 sm:mt-6 pt-4 sm:pt-5 border-t border-slate-100">
-                <h3 className="text-xs font-semibold text-slate-600 uppercase mb-2 sm:mb-3">Referral Distribution</h3>
-                <div className="flex flex-col sm:flex-row gap-2 sm:gap-3">
-                  {Object.entries(analytics.data.referral_distribution).map(([priority, count]) => {
-                    const total = Object.values(analytics.data!.referral_distribution).reduce((a, b) => a + b, 0);
-                    const pct = total > 0 ? Math.round((count / total) * 100) : 0;
-                    const colors: Record<string, string> = {
-                      URGENT: "bg-red-500", ROUTINE: "bg-amber-500", FOLLOW_UP: "bg-emerald-500",
-                      EMERGENCY: "bg-red-700",
-                    };
-                    return (
-                      <div key={priority} className="flex-1">
-                        <div className="flex items-center justify-between mb-1">
-                          <span className="text-xs font-medium text-slate-700">{priority}</span>
-                          <span className="text-xs font-mono text-slate-600">{pct}%</span>
-                        </div>
-                        <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
-                          <div className={`h-full rounded-full ${colors[priority] ?? "bg-slate-400"}`}
-                               style={{ width: `${pct}%` }} />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+              <div className="text-sm text-slate-600 font-medium text-center py-6">
+                Metrics unavailable
               </div>
             )}
+
+            {analytics.data?.referral_distribution &&
+              Object.keys(analytics.data.referral_distribution).length > 0 && (
+                <div className="mt-6 pt-5 border-t-2 border-slate-100">
+                  <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wide mb-3">
+                    Referral Distribution
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    {Object.entries(analytics.data.referral_distribution).map(([priority, count]) => {
+                      const total = Object.values(analytics.data!.referral_distribution).reduce(
+                        (a, b) => a + b,
+                        0,
+                      );
+                      const pct = total > 0 ? Math.round((count / total) * 100) : 0;
+                      const colors: Record<string, string> = {
+                        URGENT: "bg-red-600",
+                        ROUTINE: "bg-amber-500",
+                        FOLLOW_UP: "bg-emerald-600",
+                        EMERGENCY: "bg-red-800",
+                      };
+                      return (
+                        <div key={priority} className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs font-bold">
+                            <span className="text-slate-800">{priority}</span>
+                            <span className="font-mono text-slate-700 tabular-nums">{pct}%</span>
+                          </div>
+                          <div className="progress-track-tactile h-2.5">
+                            <div
+                              className={`progress-fill-tactile ${colors[priority] ?? "bg-slate-500"}`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
           </div>
-        </div>
+        </section>
 
         {/* Compliance & Capabilities */}
-        <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-          <div className="px-4 sm:px-5 py-3 sm:py-4 border-b border-slate-100">
-            <h2 className="font-semibold text-sm sm:text-base text-slate-800">Compliance Status</h2>
+        <section className="card-tactile">
+          <div className="px-5 py-4 border-b-2 border-slate-200 bg-slate-50">
+            <h2 className="font-bold text-base text-slate-900">Compliance Status</h2>
           </div>
-          <div className="p-4 sm:p-5 space-y-1">
+          <div className="px-5 py-2">
             {sysInfo.isLoading ? (
-              <div className="space-y-3">
-                {[1, 2, 3, 4].map((i) => <div key={i} className="skeleton h-6 w-full" />)}
+              <div className="space-y-3 py-3">
+                {[1, 2, 3, 4].map((i) => (
+                  <div key={i} className="skeleton h-6 w-full" />
+                ))}
               </div>
             ) : sysInfo.data ? (
               <>
-                <ComplianceBadge label="EU AI Act" status={sysInfo.data.compliance.eu_ai_act} />
-                <ComplianceBadge label="FDA SaMD" status={sysInfo.data.compliance.fda_samd} />
-                <ComplianceBadge label="Data Governance" status={String(sysInfo.data.compliance.data_governance)} />
-                <ComplianceBadge label="Model Cards" status={String(sysInfo.data.compliance.model_cards)} />
-                <ComplianceBadge label="Fairness Eval" status={String(sysInfo.data.compliance.fairness_evaluation)} />
-                <ComplianceBadge label="Prediction Logging" status={String(sysInfo.data.compliance.prediction_logging)} />
+                <ComplianceRow label="EU AI Act (2026)" status={sysInfo.data.compliance.eu_ai_act} />
+                <ComplianceRow label="FDA SaMD" status={sysInfo.data.compliance.fda_samd} />
+                <ComplianceRow label="Data Governance" status={sysInfo.data.compliance.data_governance} />
+                <ComplianceRow label="Model Cards" status={sysInfo.data.compliance.model_cards} />
+                <ComplianceRow label="Fairness Eval" status={sysInfo.data.compliance.fairness_evaluation} />
+                <ComplianceRow label="Prediction Logging" status={sysInfo.data.compliance.prediction_logging} />
               </>
             ) : (
               <div className="text-sm text-slate-600 font-medium py-4 text-center">Loading...</div>
@@ -212,81 +333,89 @@ export function DashboardPage() {
           </div>
 
           {sysInfo.data && (
-            <div className="px-4 sm:px-5 pb-4 sm:pb-5 pt-2 border-t border-slate-100">
-              <h3 className="text-xs font-semibold text-slate-600 uppercase mb-2">Capabilities</h3>
+            <div className="px-5 pb-5 pt-3 border-t-2 border-slate-100">
+              <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wide mb-2">
+                Explainability Suite
+              </h3>
               <div className="flex flex-wrap gap-1.5">
                 {sysInfo.data.capabilities.explainability_methods.map((m) => (
-                  <span key={m} className="text-xs bg-slate-100 text-slate-700 font-medium px-2.5 py-0.5 rounded-full">
+                  <span
+                    key={m}
+                    className="text-xs bg-slate-100 text-slate-800 border border-slate-200 font-bold px-2.5 py-0.5 rounded-full"
+                  >
                     {m}
                   </span>
                 ))}
               </div>
             </div>
           )}
-        </div>
+        </section>
       </div>
 
       {/* Recent Scans */}
-      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-        <div className="px-4 sm:px-5 py-3 sm:py-4 border-b border-slate-100 flex items-center justify-between">
-          <h2 className="font-semibold text-sm sm:text-base text-slate-800">Recent Scans</h2>
-          <span className="text-xs text-slate-600 font-medium">{scanHistory.length} in session</span>
+      <section className="card-tactile">
+        <div className="px-5 py-4 border-b-2 border-slate-200 bg-slate-50 flex items-center justify-between">
+          <h2 className="font-bold text-base text-slate-900">Recent Session Scans</h2>
+          <span className="text-xs text-slate-700 font-bold tabular-nums">{scanHistory.length} in session</span>
         </div>
         {scanHistory.length > 0 ? (
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-slate-200">
             {scanHistory.slice(0, 5).map((scan) => (
-              <div key={scan.id} className="px-4 sm:px-5 py-3 flex items-center gap-3 sm:gap-4">
+              <div key={scan.id} className="px-5 py-3 flex items-center gap-4">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={scan.imagePreview}
                   alt={`Scan at ${new Date(scan.timestamp).toLocaleTimeString()}`}
-                  width={40}
-                  height={40}
-                  className="w-10 h-10 rounded-lg object-cover border border-slate-200 shrink-0"
+                  width={44}
+                  height={44}
+                  className="w-11 h-11 rounded-xl object-cover border-2 border-slate-200 shrink-0"
                 />
                 <div className="flex-1 min-w-0">
-                  <div className="text-xs sm:text-sm font-medium text-slate-700 truncate">
+                  <div className="text-sm font-bold text-slate-900 truncate">
                     {scan.result.total_detected} disease{scan.result.total_detected !== 1 ? "s" : ""} detected
                   </div>
-                  <div className="text-xs text-slate-500 truncate">
-                    {new Date(scan.timestamp).toLocaleTimeString()} | {scan.result.inference_ms}ms
+                  <div className="text-xs text-slate-600 truncate tabular-nums">
+                    {new Date(scan.timestamp).toLocaleTimeString()} · {scan.result.inference_ms}ms
                   </div>
                 </div>
-                <span className={`text-[10px] sm:text-xs px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full font-medium shrink-0 ${
-                  scan.result.clinical.referral_priority === "URGENT"
-                    ? "bg-red-100 text-red-700"
-                    : scan.result.clinical.referral_priority === "ROUTINE"
-                      ? "bg-amber-100 text-amber-700"
-                      : "bg-emerald-100 text-emerald-700"
-                }`}>
+                <span
+                  className={`text-xs px-3 py-1 rounded-full font-bold border shrink-0 ${
+                    scan.result.clinical.referral_priority === "URGENT" ||
+                    scan.result.clinical.referral_priority === "EMERGENCY"
+                      ? "bg-red-50 text-red-900 border-red-300"
+                      : scan.result.clinical.referral_priority === "ROUTINE"
+                        ? "bg-amber-50 text-amber-900 border-amber-300"
+                        : "bg-emerald-50 text-emerald-900 border-emerald-300"
+                  }`}
+                >
                   {scan.result.clinical.referral_priority}
                 </span>
               </div>
             ))}
           </div>
         ) : (
-          <div className="px-4 sm:px-5 py-8 sm:py-10 text-center">
-            <svg className="mx-auto h-10 w-10 text-slate-200 mb-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-            </svg>
-            <p className="text-sm text-slate-500">No scans yet</p>
-            <Link href="/app/screening" className="text-sm text-teal-700 font-semibold mt-1 hover:text-teal-800">
-              Start a screening
+          <div className="px-5 py-10 text-center space-y-3">
+            <p className="text-sm font-bold text-slate-800">Ready for your first retinal screening</p>
+            <p className="text-xs text-slate-600 max-w-md mx-auto">
+              Upload a JPEG or PNG fundus photograph to run Fundus Gate v2 quality checks, 45-disease
+              ViGNN analysis, explainability heatmaps, and local AI clinical narration.
+            </p>
+            <Link href="/app/screening" className="btn-tactile btn-tactile-secondary mt-1">
+              Start a Screening
             </Link>
           </div>
         )}
-      </div>
+      </section>
 
-      {/* Disclaimer */}
-      <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 sm:p-4 flex items-start gap-2 sm:gap-3">
-        <svg className="w-4 sm:w-5 h-4 sm:h-5 text-amber-500 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-4 flex items-start gap-3">
+        <svg className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
           <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L3.27 16.5c-.77.833.192 2.5 1.732 2.5z" />
         </svg>
         <div>
-          <p className="text-xs sm:text-sm font-medium text-amber-800">Clinical Decision Support Tool</p>
-          <p className="text-[11px] sm:text-xs text-amber-700 mt-0.5">
-            This system is designed as a screening aid for qualified ophthalmologists. All AI findings require
-            clinical confirmation. Not approved for standalone diagnostic use.
+          <p className="text-sm font-bold text-amber-950">Clinical Decision Support Tool</p>
+          <p className="text-xs text-amber-900 mt-0.5 leading-relaxed">
+            Designed as a screening aid for qualified ophthalmologists. All AI findings require
+            specialist confirmation prior to clinical action. Not approved for standalone diagnosis.
           </p>
         </div>
       </div>

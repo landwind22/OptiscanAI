@@ -262,11 +262,10 @@ export function ExplainabilityPanel() {
   const hasCurrentResult = !!resultMap[activeXaiMethod];
 
   return (
-    <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-      {/* Header — tabs only, no button */}
-      <div className="px-3 sm:px-4 py-2.5 sm:py-3 bg-slate-50 border-b border-slate-100 space-y-2 sm:space-y-3">
-        <h3 className="font-semibold text-xs sm:text-sm text-slate-700">Model Explainability</h3>
-        <div className="flex gap-1.5 overflow-x-auto pb-0.5 -mx-1 px-1" role="tablist" aria-label="Explainability methods">
+    <div className="card-tactile">
+      <div className="px-4 py-3.5 bg-slate-50 border-b-2 border-slate-200 space-y-3">
+        <h3 className="font-bold text-sm text-slate-900">Explainability Methods</h3>
+        <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1" role="tablist" aria-label="Explainability methods">
           {METHODS.map((m) => {
             const active = activeXaiMethod === m.id;
             const available = methodAvailability[m.id];
@@ -279,17 +278,26 @@ export function ExplainabilityPanel() {
                 aria-selected={active}
                 onClick={() => setActiveXaiMethod(m.id)}
                 disabled={!available}
-                className={`px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 min-h-[36px] sm:min-h-[32px]
-                  ${active
-                    ? "bg-teal-600 text-white shadow-sm"
+                className={`btn-tactile text-xs min-h-[40px] py-1.5 px-3 whitespace-nowrap shrink-0 ${
+                  active
+                    ? "btn-tactile-primary"
                     : available
-                      ? "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 active:bg-slate-100"
-                      : "bg-slate-50 text-slate-300 cursor-not-allowed"
-                  }`}
+                      ? "btn-tactile-secondary"
+                      : "opacity-40 cursor-not-allowed"
+                }`}
                 aria-label={`${m.label} explainability method`}
               >
-                {loading && <div className="w-2.5 h-2.5 border-[1.5px] border-current/30 border-t-current rounded-full animate-spin" />}
-                {done && <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" /></svg>}
+                {loading && (
+                  <svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                    <path className="opacity-90" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+                  </svg>
+                )}
+                {done && (
+                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                  </svg>
+                )}
                 {m.label}
                 {!available && " (N/A)"}
               </button>
@@ -298,14 +306,17 @@ export function ExplainabilityPanel() {
         </div>
       </div>
 
-      {/* Content */}
-      <div className="p-3 sm:p-4">
+      <div className="p-4">
         {!hasCurrentResult && (
-          <div className="text-center py-8 sm:py-10">
-            <div className="inline-block h-6 w-6 animate-spin rounded-full border-2 border-teal-600 border-t-transparent" />
-            <p className="mt-2 text-xs sm:text-sm text-slate-500">
-              Analysing with {METHODS.find((m) => m.id === activeXaiMethod)?.label}...
+          <div className="space-y-3 py-2" aria-live="polite">
+            <p className="text-xs font-bold text-slate-700">
+              Computing {METHODS.find((m) => m.id === activeXaiMethod)?.label} attributions...
             </p>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <div className="skeleton aspect-square w-full" />
+              <div className="skeleton aspect-square w-full" />
+              <div className="skeleton aspect-square w-full hidden sm:block" />
+            </div>
           </div>
         )}
 

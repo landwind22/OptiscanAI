@@ -8,6 +8,7 @@ and quantization performance tracking.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 
 from fastapi import APIRouter
@@ -44,6 +45,7 @@ class MetricsCollector:
     """
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self._counters: dict[str, float] = {
             "offline_mode_sessions_total": 0,
             "offline_queries_total": 0,
@@ -79,52 +81,59 @@ class MetricsCollector:
 
     def increment(self, name: str, value: float = 1.0) -> None:
         """Increment a counter metric."""
-        if name in self._counters:
-            self._counters[name] += value
+        with self._lock:
+            if name in self._counters:
+                self._counters[name] += value
 
     def set_gauge(self, name: str, value: float) -> None:
         """Set a gauge metric."""
-        if name in self._gauges:
-            self._gauges[name] = value
+        with self._lock:
+            if name in self._gauges:
+                self._gauges[name] = value
 
     def observe(self, name: str, value: float) -> None:
         """Add an observation to a histogram metric."""
-        if name in self._histograms:
-            self._histograms[name].append(value)
-            # Keep only last 10000 observations
-            if len(self._histograms[name]) > 10000:
-                self._histograms[name] = self._histograms[name][-5000:]
+        with self._lock:
+            if name in self._histograms:
+                self._histograms[name].append(value)
+                if len(self._histograms[name]) > 10000:
+                    self._histograms[name] = self._histograms[name][-5000:]
 
     def get_all(self) -> dict:
         """Get all metrics as a dictionary."""
-        return {
-            "counters": dict(self._counters),
-            "gauges": dict(self._gauges),
-            "histograms": {
-                k: {
-                    "count": len(v),
-                    "mean": sum(v) / len(v) if v else 0.0,
-                    "p50": sorted(v)[len(v) // 2] if v else 0.0,
-                    "p95": sorted(v)[int(len(v) * 0.95)] if v else 0.0,
-                    "p99": sorted(v)[int(len(v) * 0.99)] if v else 0.0,
-                }
-                for k, v in self._histograms.items()
-            },
-        }
+        with self._lock:
+            return {
+                "counters": dict(self._counters),
+                "gauges": dict(self._gauges),
+                "histograms": {
+                    k: {
+                        "count": len(v),
+                        "mean": sum(v) / len(v) if v else 0.0,
+                        "p50": sorted(v)[len(v) // 2] if v else 0.0,
+                        "p95": sorted(v)[int(len(v) * 0.95)] if v else 0.0,
+                        "p99": sorted(v)[int(len(v) * 0.99)] if v else 0.0,
+                    }
+                    for k, v in self._histograms.items()
+                },
+            }
 
     def to_prometheus(self) -> str:
         """Export metrics in Prometheus text exposition format."""
         lines: list[str] = []
+        with self._lock:
+            counters = dict(self._counters)
+            gauges = dict(self._gauges)
+            histograms = {k: list(v) for k, v in self._histograms.items()}
 
-        for name, value in self._counters.items():
+        for name, value in counters.items():
             lines.append(f"# TYPE retinalai_{name} counter")
             lines.append(f"retinalai_{name} {value}")
 
-        for name, value in self._gauges.items():
+        for name, value in gauges.items():
             lines.append(f"# TYPE retinalai_{name} gauge")
             lines.append(f"retinalai_{name} {value}")
 
-        for name, observations in self._histograms.items():
+        for name, observations in histograms.items():
             if not observations:
                 continue
             sorted_obs = sorted(observations)

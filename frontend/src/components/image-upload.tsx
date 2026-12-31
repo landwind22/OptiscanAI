@@ -1,41 +1,58 @@
 "use client";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useAppStore } from "@/stores/app-store";
 import { usePredict } from "@/hooks/use-predict";
 
-export function ImageUpload() {
+interface ImageUploadProps {
+  onStatusChange?: (state: { isPending: boolean; isError: boolean }) => void;
+}
+
+export function ImageUpload({ onStatusChange }: ImageUploadProps) {
   const { imageFile, imagePreview, setImage, clearImage } = useAppStore();
   const predict = usePredict();
   const [isDragging, setIsDragging] = useState(false);
+
+  useEffect(() => {
+    onStatusChange?.({ isPending: predict.isPending, isError: predict.isError });
+  }, [predict.isPending, predict.isError, onStatusChange]);
 
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
       e.preventDefault();
       setIsDragging(false);
       const file = e.dataTransfer.files[0];
-      if (file?.type.startsWith("image/")) setImage(file);
+      if (file?.type.startsWith("image/")) {
+        predict.reset();
+        setImage(file);
+      }
     },
-    [setImage],
+    [setImage, predict],
   );
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) setImage(file);
+    if (file) {
+      predict.reset();
+      setImage(file);
+    }
   };
 
   return (
-    <div className="space-y-3 sm:space-y-4">
+    <div className="space-y-3.5">
       <div
-        onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDragging(true);
+        }}
         onDragLeave={() => setIsDragging(false)}
         onDrop={handleDrop}
-        className={`border-2 border-dashed rounded-xl p-4 sm:p-6 text-center transition-all cursor-pointer
-          ${isDragging
-            ? "border-teal-500 bg-teal-50/50 scale-[1.01]"
+        className={`rounded-2xl border-2 border-dashed p-5 sm:p-6 text-center transition-colors cursor-pointer ${
+          isDragging
+            ? "border-teal-700 bg-teal-50"
             : imagePreview
-              ? "border-slate-200 bg-white"
-              : "border-slate-300 bg-slate-50/50 hover:border-teal-400 hover:bg-teal-50/30 active:bg-teal-50/50"
-          }`}
+              ? "border-slate-300 bg-white"
+              : "border-slate-300 bg-slate-50 hover:border-teal-600 hover:bg-teal-50/60"
+        }`}
       >
         <label className="cursor-pointer block">
           <input
@@ -46,29 +63,31 @@ export function ImageUpload() {
             aria-label="Upload retinal fundus image"
           />
           {imagePreview ? (
-            <div className="space-y-2 sm:space-y-3">
+            <div className="space-y-2.5">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={imagePreview}
                 alt="Retinal fundus preview"
-                className="mx-auto max-h-48 sm:max-h-56 w-auto rounded-lg shadow-md border border-slate-100 object-contain"
+                className="mx-auto max-h-56 w-auto rounded-xl border-2 border-slate-200 object-contain"
               />
-              <div className="text-[10px] sm:text-xs text-slate-400 truncate px-2">
+              <div className="text-xs font-medium text-slate-600 truncate px-2 tabular-nums">
                 {imageFile?.name} ({((imageFile?.size ?? 0) / 1024).toFixed(0)} KB)
               </div>
             </div>
           ) : (
-            <div className="space-y-2 sm:space-y-3 py-3 sm:py-4">
-              <div className="mx-auto w-12 sm:w-14 h-12 sm:h-14 rounded-full bg-teal-50 flex items-center justify-center">
-                <svg className="h-6 sm:h-7 w-6 sm:w-7 text-teal-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+            <div className="space-y-3 py-4">
+              <div className="mx-auto w-14 h-14 rounded-2xl bg-teal-100 border-2 border-teal-300 flex items-center justify-center">
+                <svg className="h-7 w-7 text-teal-800" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M12 16v-8m0 0l-3 3m3-3l3 3M6.75 19.25h10.5A2.25 2.25 0 0019.5 17V7A2.25 2.25 0 0017.25 4.75H6.75A2.25 2.25 0 004.5 7v10a2.25 2.25 0 002.25 2.25z" />
                 </svg>
               </div>
               <div>
-                <p className="text-xs sm:text-sm font-medium text-slate-600">
+                <p className="text-sm font-bold text-slate-900">
                   Drop retinal fundus image here
                 </p>
-                <p className="text-xs text-slate-600 mt-1 font-medium">or tap to browse (JPEG, PNG up to 10MB)</p>
+                <p className="text-xs text-slate-600 mt-1">
+                  or tap to browse (JPEG or PNG, max 10 MB)
+                </p>
               </div>
             </div>
           )}
@@ -76,32 +95,37 @@ export function ImageUpload() {
       </div>
 
       {imageFile && (
-        <div className="flex gap-2 sm:gap-3">
+        <div className="flex gap-3">
           <button
+            type="button"
             onClick={() => predict.mutate(imageFile)}
             disabled={predict.isPending}
-            className="flex-1 bg-teal-700 text-white py-2.5 sm:py-3 px-4 rounded-lg font-semibold text-sm
-                       hover:bg-teal-800 active:bg-teal-900 disabled:opacity-50 transition-colors shadow-sm
-                       flex items-center justify-center gap-2 min-h-[44px]"
+            className="btn-tactile btn-tactile-primary flex-1"
           >
             {predict.isPending ? (
               <>
-                <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                  <path className="opacity-90" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+                </svg>
                 Analyzing...
               </>
             ) : (
               <>
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.3}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                 </svg>
-                Analyze Image
+                Analyze Fundus Image
               </>
             )}
           </button>
           <button
-            onClick={clearImage}
-            className="px-4 py-2.5 sm:py-3 border border-slate-300 rounded-lg text-slate-600 text-sm
-                       hover:bg-slate-50 active:bg-slate-100 transition-colors"
+            type="button"
+            onClick={() => {
+              predict.reset();
+              clearImage();
+            }}
+            className="btn-tactile btn-tactile-secondary"
             aria-label="Clear uploaded image"
           >
             Clear
@@ -110,17 +134,24 @@ export function ImageUpload() {
       )}
 
       {predict.isError && (
-        <div className="bg-red-50 border border-red-200 text-red-700 rounded-lg p-3 text-xs sm:text-sm flex items-start gap-2 animate-fade-in">
-          <svg className="w-4 h-4 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-          <div>
-            <p>{predict.error.message}</p>
+        <div className="bg-red-50 border-2 border-red-300 text-red-950 rounded-2xl p-4 text-sm flex items-start gap-3 animate-pop-in" role="alert">
+          <span className="w-7 h-7 rounded-full bg-red-600 text-white shrink-0 flex items-center justify-center" aria-hidden="true">
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </span>
+          <div className="space-y-1.5 flex-1">
+            <p className="font-bold">Fundus check did not pass</p>
+            <p className="text-xs leading-relaxed">{predict.error.message}</p>
+            <p className="text-xs text-red-900">
+              Capture tip: center the circular retina inside the frame with even illumination and avoid glare or non-retinal photos.
+            </p>
             <button
-              onClick={() => predict.mutate(imageFile!)}
-              className="text-red-800 underline mt-1 font-medium text-xs"
+              type="button"
+              onClick={() => imageFile && predict.mutate(imageFile)}
+              className="btn-tactile btn-tactile-danger text-xs min-h-[38px] py-1.5 px-3 mt-1"
             >
-              Retry
+              Retry Analysis
             </button>
           </div>
         </div>

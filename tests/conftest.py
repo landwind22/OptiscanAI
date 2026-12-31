@@ -5,7 +5,8 @@ import tempfile
 import shutil
 from pathlib import Path
 
-sys.path.insert(0, "/home/developer/Mpairwe7/MLOPS_V1")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ.setdefault("OPTISCAN_ENV_FILE", "")
 
 # Fix for environments where default pytest tmp_path base is owned by another user.
 # Must be set BEFORE pytest collects tmp_path fixtures.

@@ -1,20 +1,28 @@
 """Agent orchestration API — status, control, event history, and agentic screening."""
 
-import io
+import asyncio
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
-from PIL import Image
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
 from pydantic import BaseModel
 
 from backend.app.core.config import settings
+from backend.app.core.feature_gate import require_tier
+from backend.app.core.quota import check_scan_quota_inline, record_scan_usage
+from backend.app.core.uploads import read_upload_bounded, validate_and_open_image
 
 logger = logging.getLogger(__name__)
-
-from fastapi import Depends
-
-from backend.app.core.feature_gate import require_tier
 
 router = APIRouter(
     prefix="/api/v1/agents",
@@ -111,38 +119,19 @@ async def list_agent_tools():
 async def agentic_screen(
     file: UploadFile = File(...),
     threshold: Optional[float] = Query(None, ge=0.0, le=1.0),
+    voice_transcript: str = Form(""),
+    request: Request = None,
+    response: Response = None,
 ):
-    """Run the full LangGraph + Gemini agentic screening pipeline.
+    """Run the full LangGraph agentic screening pipeline."""
+    contents = await read_upload_bounded(file, settings.max_upload_size)
+    image = validate_and_open_image(contents)
 
-    This is the agentic alternative to /api/v1/predict. Instead of just
-    running inference, it orchestrates a multi-step workflow:
-    classify → triage (Gemini) → reason (KG) → explain (conditional) → review (conditional) → report (Gemini)
+    billing_ctx = await check_scan_quota_inline(request, response) if request is not None else None
 
-    Returns a complete clinical screening report with:
-    - Disease predictions + clinical reasoning
-    - Gemini-generated clinical narrative (when API available)
-    - Triage decisions with reasoning
-    - Explainability artifacts (if triggered)
-    - Human review status (if flagged)
-    """
-    if not file.content_type or not file.content_type.startswith("image/"):
-        raise HTTPException(400, "File must be an image (JPEG/PNG)")
-
-    contents = await file.read()
-    if len(contents) > settings.max_upload_size:
-        raise HTTPException(
-            413, f"File too large (max {settings.max_upload_size // 1024 // 1024}MB)"
-        )
-
-    try:
-        image = Image.open(io.BytesIO(contents))
-    except Exception:
-        raise HTTPException(400, "Invalid image file")
-
-    # Fundus image gating (v2 fusion gate)
     from src.data.fundus_gate_v2 import gate_image
 
-    gate_result = gate_image(image)
+    gate_result = await asyncio.to_thread(gate_image, image)
     if not gate_result.passed:
         detail = {
             "error": "non_fundus_image",
@@ -151,6 +140,8 @@ async def agentic_screen(
             "layer": gate_result.layer,
             "checks": gate_result.checks,
         }
+        if hasattr(gate_result, "fused_confidence"):
+            detail["fundus_confidence"] = gate_result.fused_confidence
         if hasattr(gate_result, "failed_checks") and gate_result.failed_checks:
             detail["failed_checks"] = gate_result.failed_checks
         if hasattr(gate_result, "suggested_action") and gate_result.suggested_action:
@@ -163,7 +154,9 @@ async def agentic_screen(
 
     scan_id = str(uuid.uuid4())[:8]
     try:
-        report = await run_screening(image, scan_id=scan_id, threshold=threshold)
+        report = await run_screening(
+            image, scan_id=scan_id, threshold=threshold, voice_transcript=voice_transcript
+        )
     except Exception as e:
         logger.error(f"Agentic screening failed: {e}", exc_info=True)
         raise HTTPException(500, f"Screening pipeline failed: {type(e).__name__}")
@@ -171,25 +164,41 @@ async def agentic_screen(
     if "error" in report and report.get("status") == "error":
         raise HTTPException(503, report["error"])
 
+    if billing_ctx is not None:
+        try:
+            await record_scan_usage(billing_ctx, scan_id)
+        except Exception as exc:
+            logger.warning("Failed to record agentic scan usage: %s", exc)
+
     return {"success": True, "scan_id": scan_id, "report": report}
 
 
 @router.get("/graph/info")
 async def graph_info():
-    """Describe the LangGraph screening workflow topology."""
+    """Describe the LangGraph screening workflow topology and active LLM runtime."""
     from src.agents import llm
 
+    local_health = await llm.check_local_llm_health()
     return {
-        "framework": "LangGraph + Gemini",
-        "graph_nodes": ["classify", "triage", "reason", "explain", "review", "report"],
+        "framework": "LangGraph + Local GGUF / Gemini",
+        "graph_nodes": [
+            "classify",
+            "extract_history",
+            "triage",
+            "reason",
+            "explain",
+            "review",
+            "report",
+        ],
         "conditional_edges": {
             "reason → explain|review|report": "3-way branch based on triage decisions",
             "explain → review|report": "2-way branch after explainability",
         },
-        "llm_nodes": ["triage", "report"],
+        "llm_nodes": ["extract_history", "triage", "report"],
         "deterministic_nodes": ["classify", "reason", "explain", "review"],
         "llm_available": llm.is_available(),
         "active_provider": llm.get_provider(),
         "active_model": llm.get_model(),
-        "fallback_chain": ["gemini", "deterministic_rules"],
+        "fallback_chain": llm.get_fallback_chain(),
+        "local_llm": local_health,
     }

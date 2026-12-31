@@ -128,9 +128,9 @@ class DataValidator:
         self, df: pd.DataFrame, max_correlation: float = 0.99
     ) -> ValidationResult:
         """Check for suspiciously high label correlations (potential leakage)."""
-        corr_matrix = df[self.disease_columns].corr()
-        np.fill_diagonal(corr_matrix.values, 0)
-        max_corr = corr_matrix.abs().max().max()
+        corr_values = df[self.disease_columns].corr().to_numpy(copy=True)
+        np.fill_diagonal(corr_values, 0)
+        max_corr = float(np.nanmax(np.abs(corr_values))) if corr_values.size else 0.0
         passed = max_corr < max_correlation
         return ValidationResult(
             passed=passed,

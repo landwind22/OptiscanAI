@@ -33,11 +33,11 @@ Outputs:
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 from pathlib import Path
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
@@ -63,17 +63,19 @@ def generate_poster_figures() -> tuple[Path, Path, Path]:
     fig2_path = TMP_DIR / "fig2_poster.png"
     fig3_path = TMP_DIR / "fig3_cases.png"
 
-    plt.rcParams.update({
-        "font.family": "DejaVu Sans",
-        "font.size": 13,
-        "axes.labelsize": 14,
-        "axes.titlesize": 16,
-        "xtick.labelsize": 12,
-        "ytick.labelsize": 12,
-        "legend.fontsize": 12,
-        "axes.spines.top": False,
-        "axes.spines.right": False,
-    })
+    plt.rcParams.update(
+        {
+            "font.family": "DejaVu Sans",
+            "font.size": 13,
+            "axes.labelsize": 14,
+            "axes.titlesize": 16,
+            "xtick.labelsize": 12,
+            "ytick.labelsize": 12,
+            "legend.fontsize": 12,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+        }
+    )
 
     INK = "#111827"
     ACCENT = "#1F5FA9"
@@ -106,7 +108,9 @@ def generate_poster_figures() -> tuple[Path, Path, Path]:
 
     for label, num, colour, edge_col in stages:
         box = mpatches.FancyBboxPatch(
-            (x, y), w, h,
+            (x, y),
+            w,
+            h,
             boxstyle="round,pad=0.3,rounding_size=1.2",
             linewidth=1.8,
             edgecolor=edge_col,
@@ -114,16 +118,26 @@ def generate_poster_figures() -> tuple[Path, Path, Path]:
         )
         ax.add_patch(box)
         ax.text(
-            x + w / 2, y + h / 2 - 0.8, label,
-            ha="center", va="center",
-            fontsize=12.5, fontweight="bold", color=INK
+            x + w / 2,
+            y + h / 2 - 0.8,
+            label,
+            ha="center",
+            va="center",
+            fontsize=12.5,
+            fontweight="bold",
+            color=INK,
         )
         if num:
             ax.text(
-                x + 1.4, y + h - 1.4, num,
-                ha="center", va="center",
-                fontsize=13, fontweight="bold", color="white",
-                bbox=dict(boxstyle="circle,pad=0.25", facecolor=edge_col, edgecolor="none")
+                x + 1.4,
+                y + h - 1.4,
+                num,
+                ha="center",
+                va="center",
+                fontsize=13,
+                fontweight="bold",
+                color="white",
+                bbox=dict(boxstyle="circle,pad=0.25", facecolor=edge_col, edgecolor="none"),
             )
         centres.append(x + w / 2)
         x += w + gap
@@ -138,8 +152,12 @@ def generate_poster_figures() -> tuple[Path, Path, Path]:
         )
 
     ax.text(
-        1.2, 36.8, "● Server Foundation Pipeline (Full RETFound ViT-L/16 Model Path 1–7)",
-        fontsize=13.5, fontweight="bold", color=ACCENT
+        1.2,
+        36.8,
+        "● Server Foundation Pipeline (Full RETFound ViT-L/16 Model Path 1–7)",
+        fontsize=13.5,
+        fontweight="bold",
+        color=ACCENT,
     )
 
     student_box = mpatches.FancyBboxPatch(
@@ -155,11 +173,15 @@ def generate_poster_figures() -> tuple[Path, Path, Path]:
     ax.add_patch(student_box)
 
     ax.text(
-        (centres[2] + centres[6]) / 2, 6.6,
+        (centres[2] + centres[6]) / 2,
+        6.6,
         "8  Offline-First Edge Student: Distilled MobileNetV3 (5.2M params) → INT8 ONNX (5.4 MB)\n"
         "102 ms Latency  |  Runs Locally on Low-Cost Hardware Without Internet  |  Deferred Encrypted Sync",
-        ha="center", va="center",
-        fontsize=13, fontweight="bold", color=WARM
+        ha="center",
+        va="center",
+        fontsize=13,
+        fontweight="bold",
+        color=WARM,
     )
 
     ax.annotate(
@@ -169,9 +191,14 @@ def generate_poster_figures() -> tuple[Path, Path, Path]:
         arrowprops=dict(arrowstyle="-|>", color=WARM, lw=2.0, linestyle="--", mutation_scale=14),
     )
     ax.text(
-        centres[3] - 0.8, 16.0, "Distill",
-        ha="right", va="center",
-        fontsize=11, fontweight="bold", color=WARM
+        centres[3] - 0.8,
+        16.0,
+        "Distill",
+        ha="right",
+        va="center",
+        fontsize=11,
+        fontweight="bold",
+        color=WARM,
     )
 
     ax.annotate(
@@ -181,9 +208,14 @@ def generate_poster_figures() -> tuple[Path, Path, Path]:
         arrowprops=dict(arrowstyle="-|>", color=WARM, lw=2.0, linestyle="--", mutation_scale=14),
     )
     ax.text(
-        centres[6] + 0.8, 16.0, "Deploy",
-        ha="left", va="center",
-        fontsize=11, fontweight="bold", color=WARM
+        centres[6] + 0.8,
+        16.0,
+        "Deploy",
+        ha="left",
+        va="center",
+        fontsize=11,
+        fontweight="bold",
+        color=WARM,
     )
 
     fig.tight_layout(pad=0.2)
@@ -223,14 +255,27 @@ def generate_poster_figures() -> tuple[Path, Path, Path]:
     # (b) Per-Disease AUC vs Prevalence
     ax = axes[1]
     prev = y_test.mean(axis=0)
-    aucs = np.array([
-        roc_auc_score(y_test[:, c], raw["probs"][:, c]) if 0 < y_test[:, c].sum() < len(y_test) else np.nan
-        for c in range(len(classes))
-    ])
+    aucs = np.array(
+        [
+            (
+                roc_auc_score(y_test[:, c], raw["probs"][:, c])
+                if 0 < y_test[:, c].sum() < len(y_test)
+                else np.nan
+            )
+            for c in range(len(classes))
+        ]
+    )
     ax.scatter(prev * 100, aucs, s=55, color=ACCENT, edgecolor="white", linewidth=1.2, zorder=3)
     for c, pv, au in zip(classes, prev, aucs):
         if pv > 0.10 or au < 0.72:
-            ax.annotate(c, (pv * 100, au), fontsize=11, fontweight="bold", xytext=(4, 4), textcoords="offset points")
+            ax.annotate(
+                c,
+                (pv * 100, au),
+                fontsize=11,
+                fontweight="bold",
+                xytext=(4, 4),
+                textcoords="offset points",
+            )
 
     ax.axhline(0.5, ls=":", color=MUTED, lw=1.5)
     ax.set_xscale("log")
@@ -249,14 +294,24 @@ def generate_poster_figures() -> tuple[Path, Path, Path]:
 
     ref = json.loads((OUT_DIR / "referral.json").read_text())
     op = ref["operating_points"]["sens95"]["held_out_test"]
-    ax.scatter([1 - op["specificity"]], [op["sensitivity"]], color=WARM, zorder=4, s=90, edgecolor="white", lw=1.5)
+    ax.scatter(
+        [1 - op["specificity"]],
+        [op["sensitivity"]],
+        color=WARM,
+        zorder=4,
+        s=90,
+        edgecolor="white",
+        lw=1.5,
+    )
     ax.annotate(
         f"Sensitivity: {op['sensitivity']:.1%}\nSpecificity: {op['specificity']:.1%}",
         (1 - op["specificity"], op["sensitivity"]),
-        fontsize=12, fontweight="bold",
-        xytext=(10, -26), textcoords="offset points",
+        fontsize=12,
+        fontweight="bold",
+        xytext=(10, -26),
+        textcoords="offset points",
         color=WARM,
-        bbox=dict(boxstyle="round,pad=0.2", facecolor="#FFFBEB", edgecolor=WARM, lw=1.0)
+        bbox=dict(boxstyle="round,pad=0.2", facecolor="#FFFBEB", edgecolor=WARM, lw=1.0),
     )
     ax.set_xlabel("False Positive Rate (1 - Specificity)", fontweight="bold")
     ax.set_ylabel("Sensitivity (True Positive Rate)", fontweight="bold")
@@ -268,16 +323,36 @@ def generate_poster_figures() -> tuple[Path, Path, Path]:
 
     # --- Figure 3: Clinical Case Gallery ---
     imgs = np.load(OUT_DIR / "cache/test_images_224.npy")
-    normal_idx = df_labels[df_labels['Disease_Risk'] == 0].index[0]
-    dr_idx = df_labels[(df_labels['DR'] == 1) & (df_labels['Disease_Risk'] == 1)].index[0]
-    armd_idx = df_labels[(df_labels['ARMD'] == 1)].index[0]
-    odc_idx = df_labels[(df_labels['ODC'] == 1)].index[0]
+    normal_idx = df_labels[df_labels["Disease_Risk"] == 0].index[0]
+    dr_idx = df_labels[(df_labels["DR"] == 1) & (df_labels["Disease_Risk"] == 1)].index[0]
+    armd_idx = df_labels[(df_labels["ARMD"] == 1)].index[0]
+    odc_idx = df_labels[(df_labels["ODC"] == 1)].index[0]
 
     cases = [
-        (imgs[normal_idx], "Normal / Healthy Retina", "Disease Risk: Negative\nReferral: Routine Non-Urgent", GREEN),
-        (imgs[dr_idx], "Diabetic Retinopathy", "Microaneurysms & Exudates\nReferral: Urgent Specialist", RED),
-        (imgs[odc_idx], "Optic Disc Cupping (Glaucoma)", "Enlarged Cup-to-Disc Ratio\nReferral: Urgent Specialist", WARM),
-        (imgs[armd_idx], "Macular Degeneration (ARMD)", "Central Drusen & Macular Lesions\nReferral: Urgent Specialist", ACCENT),
+        (
+            imgs[normal_idx],
+            "Normal / Healthy Retina",
+            "Disease Risk: Negative\nReferral: Routine Non-Urgent",
+            GREEN,
+        ),
+        (
+            imgs[dr_idx],
+            "Diabetic Retinopathy",
+            "Microaneurysms & Exudates\nReferral: Urgent Specialist",
+            RED,
+        ),
+        (
+            imgs[odc_idx],
+            "Optic Disc Cupping (Glaucoma)",
+            "Enlarged Cup-to-Disc Ratio\nReferral: Urgent Specialist",
+            WARM,
+        ),
+        (
+            imgs[armd_idx],
+            "Macular Degeneration (ARMD)",
+            "Central Drusen & Macular Lesions\nReferral: Urgent Specialist",
+            ACCENT,
+        ),
     ]
 
     fig, axes = plt.subplots(1, 4, figsize=(14.2, 3.6), dpi=300)
@@ -370,8 +445,8 @@ def build_poster() -> tuple[Path, Path]:
 
     # Official Palette strictly adhering to NCC MajiQuick Template
     NCC_DEEP_BLUE = RGBColor(0x00, 0x70, 0xC0)  # #0070C0: Conference titles, headers, table headers
-    STEEL_BANNER = RGBColor(0x4F, 0x81, 0xBD)   # #4F81BD: Section pill banners
-    BORDER_STEEL = RGBColor(0x38, 0x5D, 0x8A)   # #385D8A: Banner borders
+    STEEL_BANNER = RGBColor(0x4F, 0x81, 0xBD)  # #4F81BD: Section pill banners
+    BORDER_STEEL = RGBColor(0x38, 0x5D, 0x8A)  # #385D8A: Banner borders
     WHITE = RGBColor(0xFF, 0xFF, 0xFF)
     PURE_BLACK = RGBColor(0x00, 0x00, 0x00)
     NAVY_LEAD = RGBColor(0x00, 0x48, 0x80)
@@ -379,12 +454,22 @@ def build_poster() -> tuple[Path, Path]:
     ALT_ROW_BG = RGBColor(0xEE, 0xF4, 0xFA)
     HIGHLIGHT_ROW = RGBColor(0xD9, 0xE8, 0xF5)
 
-    def add_banner(title: str, col_left: float, top: float, col_width: float = 15.16, banner_width: float = 8.00, height: float = 0.55):
+    def add_banner(
+        title: str,
+        col_left: float,
+        top: float,
+        col_width: float = 15.16,
+        banner_width: float = 8.00,
+        height: float = 0.55,
+    ):
         """Add signature centered rounded rectangle pill banner matching MajiQuick."""
         b_left = col_left + (col_width - banner_width) / 2.0
         banner = slide.shapes.add_shape(
             MSO_SHAPE.ROUNDED_RECTANGLE,
-            Inches(b_left), Inches(top), Inches(banner_width), Inches(height)
+            Inches(b_left),
+            Inches(top),
+            Inches(banner_width),
+            Inches(height),
         )
         banner.fill.solid()
         banner.fill.fore_color.rgb = STEEL_BANNER
@@ -403,7 +488,9 @@ def build_poster() -> tuple[Path, Path]:
         p.alignment = PP_ALIGN.CENTER
         return banner
 
-    def add_bullet_item(tf, lead_bold: str, body: str, pt_size: float = 18.5, space_after: float = 5.0):
+    def add_bullet_item(
+        tf, lead_bold: str, body: str, pt_size: float = 18.5, space_after: float = 5.0
+    ):
         """Add bullet point with bold navy lead and clean black body text."""
         p = tf.add_paragraph() if tf.paragraphs[0].text else tf.paragraphs[0]
         p.space_after = Pt(space_after)
@@ -468,7 +555,9 @@ def build_poster() -> tuple[Path, Path]:
 
     tp2 = ttf.add_paragraph()
     tp2.space_before = Pt(8)
-    tp2.text = "Lauben Mpairwe¹        Shadia Nankya¹        Rebecca Yapyeko¹        Marvin Ggaliwango²"
+    tp2.text = (
+        "Lauben Mpairwe¹        Shadia Nankya¹        Rebecca Yapyeko¹        Marvin Ggaliwango²"
+    )
     tp2.font.name = "Calibri"
     tp2.font.size = Pt(28)
     tp2.font.bold = True
@@ -540,31 +629,36 @@ def build_poster() -> tuple[Path, Path]:
         ptf,
         "• Avoidable Blindness in Uganda:",
         "Over 2.2 billion individuals suffer vision impairment globally. In Uganda, ophthalmologists are concentrated in urban tertiary hospitals, leaving frontline primary health workers as gatekeepers without expert grading support.",
-        pt_size=18.5, space_after=5,
+        pt_size=18.5,
+        space_after=5,
     )
     add_bullet_item(
         ptf,
         "• Frontline Screening Bottlenecks:",
         "Non-mydriatic cameras in rural clinics face variable illumination, focus blur, and dust artifacts, while manual grading by distant specialists is economically and logistically inaccessible.",
-        pt_size=18.5, space_after=5,
+        pt_size=18.5,
+        space_after=5,
     )
     add_bullet_item(
         ptf,
         "• Multi-Disease Co-morbidities:",
         "Patients present overlapping pathologies across 24 conditions (diabetic retinopathy, glaucoma cupping, ARMD, vein occlusions), rendering single-disease screening tools inadequate.",
-        pt_size=18.5, space_after=5,
+        pt_size=18.5,
+        space_after=5,
     )
     add_bullet_item(
         ptf,
         "• Silent Channels & Prevalence Shift:",
         "Uncalibrated foundation model outputs exhibit severe overconfidence, causing static decision thresholds to silence rare disease channels. Furthermore, high benchmark PPV collapses in low-prevalence rural screening.",
-        pt_size=18.5, space_after=5,
+        pt_size=18.5,
+        space_after=5,
     )
     add_bullet_item(
         ptf,
         "• Core Objective:",
         "Adapt a domain-specific foundation model for multi-disease retinal screening, eliminate calibration failures, and distill a 5.4 MB offline-first edge student for rural primary care.",
-        pt_size=18.5, space_after=0,
+        pt_size=18.5,
+        space_after=0,
     )
 
     # Section 3: System Architecture (Y: 18.45 to 27.55)
@@ -580,29 +674,35 @@ def build_poster() -> tuple[Path, Path]:
         atf2,
         "• Cascaded 4-Tier Intake Gate:",
         "Verifies resolution (≥1536×1024), focus sharpness (Laplacian variance), illumination uniformity, and MobileNet usability scoring (≥0.70) with real-time recapture guidance.",
-        pt_size=18.0, space_after=4,
+        pt_size=18.0,
+        space_after=4,
     )
     add_bullet_item(
         atf2,
         "• RETFound ViT-L/16 + LoRA Adapters:",
         "Foundation model (1.6M retinal pretraining) fine-tuned via LoRA (r=16, α=32) updating only 2.44M of 305.7M parameters (0.8%). Top-32 patch attention feeds a 512→128→24 bottleneck head.",
-        pt_size=18.0, space_after=4,
+        pt_size=18.0,
+        space_after=4,
     )
     add_bullet_item(
         atf2,
         "• Symbolic Clinical Knowledge Graph:",
         "24 disease nodes and 54 typed edges curated from AAO and Uganda MOH guidelines inject epidemiological co-occurrence priors into referral triage.",
-        pt_size=18.0, space_after=4,
+        pt_size=18.0,
+        space_after=4,
     )
     add_bullet_item(
         atf2,
         "• Distilled Offline Edge Student:",
         "5.2M MobileNetV3 student distilled to INT8 ONNX (5.4 MB) executes locally in 102 ms per image on low-cost edge laptops without telecommunications.",
-        pt_size=18.0, space_after=0,
+        pt_size=18.0,
+        space_after=0,
     )
 
     # Fig 1 Image & Caption
-    slide.shapes.add_picture(str(fig1_png), Inches(COL1_L + 0.20), Inches(22.55), Inches(COL_W - 0.40), Inches(4.65))
+    slide.shapes.add_picture(
+        str(fig1_png), Inches(COL1_L + 0.20), Inches(22.55), Inches(COL_W - 0.40), Inches(4.65)
+    )
 
     cap1_box = slide.shapes.add_textbox(Inches(COL1_L), Inches(27.30), Inches(COL_W), Inches(0.35))
     cap1_box.text_frame.word_wrap = True
@@ -619,7 +719,9 @@ def build_poster() -> tuple[Path, Path]:
     add_banner("Model Adaptation & Ablation", COL1_L, 27.95, COL_W)
 
     # Table 1: Native PowerPoint Table matching MajiQuick style
-    t1_shape = slide.shapes.add_table(9, 5, Inches(COL1_L + 0.20), Inches(28.55), Inches(COL_W - 0.40), Inches(3.40))
+    t1_shape = slide.shapes.add_table(
+        9, 5, Inches(COL1_L + 0.20), Inches(28.55), Inches(COL_W - 0.40), Inches(3.40)
+    )
     tab1 = t1_shape.table
     tab1.columns[0].width = Inches(5.96)
     tab1.columns[1].width = Inches(2.20)
@@ -665,7 +767,9 @@ def build_poster() -> tuple[Path, Path]:
             p.font.color.rgb = WHITE if r_i == 0 else (NAVY_LEAD if r_i == 8 else PURE_BLACK)
             p.alignment = PP_ALIGN.LEFT if c_i == 0 else PP_ALIGN.CENTER
 
-    t1_cap_box = slide.shapes.add_textbox(Inches(COL1_L), Inches(32.05), Inches(COL_W), Inches(0.32))
+    t1_cap_box = slide.shapes.add_textbox(
+        Inches(COL1_L), Inches(32.05), Inches(COL_W), Inches(0.32)
+    )
     t1_cap_box.text_frame.word_wrap = True
     t1_cap_box.text_frame.margin_top = Inches(0)
     c1_t_p = t1_cap_box.text_frame.paragraphs[0]
@@ -687,19 +791,22 @@ def build_poster() -> tuple[Path, Path]:
         ab_tf,
         "• Pretraining Efficiency vs Full Fine-Tuning:",
         "RETFound frozen head-only (0.8% trainable params) achieves 0.877 AUC, outperforming fully fine-tuned ImageNet ResNet-50 (0.867) and EfficientNet-B3 (0.819). Adding LoRA (r=16) gains +0.005 AUC and +0.032 AUPRC for only 1.6M additional parameters.",
-        pt_size=18.0, space_after=4,
+        pt_size=18.0,
+        space_after=4,
     )
     add_bullet_item(
         ab_tf,
         "• Rare Positives Trade-off:",
         "Full fine-tuning of ViT-B/16 on ImageNet reaches higher AUPRC (0.472 vs 0.392) by updating all 85.8M weights. Foundation models excel at ranking efficiency on constrained institutional GPU budgets, while full tuning retrieves rare positives better.",
-        pt_size=18.0, space_after=4,
+        pt_size=18.0,
+        space_after=4,
     )
     add_bullet_item(
         ab_tf,
         "• Distribution Alignment & CLAHE Penalty:",
         "Replacing ImageNet normalization with dataset-specific channel statistics collapses AUC by 0.054 and AUPRC by 0.107. CLAHE contrast equalisation reduces AUC by 0.016 by stripping subtle vascular diagnostic cues.",
-        pt_size=18.0, space_after=0,
+        pt_size=18.0,
+        space_after=0,
     )
 
     # Section 5: Clinical Knowledge Graph & Gating (Y: 36.00 to 44.50)
@@ -715,37 +822,43 @@ def build_poster() -> tuple[Path, Path]:
         kg_tf,
         "• Evidence-Based Clinical Ontology:",
         "24 disease nodes and 54 typed edges curated from American Academy of Ophthalmology (AAO) Preferred Practice Patterns, AREDS-39, and Uganda Ministry of Health Guidelines (2024). Spans vascular, degenerative, glaucomatous, and inflammatory taxonomy.",
-        pt_size=18.5, space_after=5,
+        pt_size=18.5,
+        space_after=5,
     )
     add_bullet_item(
         kg_tf,
         "• Uganda-Specific Epidemiological Weighting:",
         "Attaches localized clinical prevalence factors for 6 priority conditions (diabetic retinopathy, optic disc cupping/glaucoma, retinal vein occlusions, macular scars) reflecting East African disease burdens.",
-        pt_size=18.5, space_after=5,
+        pt_size=18.5,
+        space_after=5,
     )
     add_bullet_item(
         kg_tf,
         "• Monotonic Risk Stratification:",
         "Under calibrated sensitivity-targeted thresholds, the symbolic graph cleanly stratifies referral priority: 84.5% routed to Urgent (86.9% confirmed true pathology), 10.8% to Routine (47.8%), and 4.7% to Follow-up (10.0%).",
-        pt_size=18.5, space_after=5,
+        pt_size=18.5,
+        space_after=5,
     )
     add_bullet_item(
         kg_tf,
         "• Transparent Synergistic Scope:",
         "Co-occurrence rules alter only 12.7% of predictions because 21 rare partner classes were dropped from RFMiD for having <10 training positives. OptiscanAI explicitly bounds claims rather than asserting unverified global synergy.",
-        pt_size=18.5, space_after=5,
+        pt_size=18.5,
+        space_after=5,
     )
     add_bullet_item(
         kg_tf,
         "• Frontline Usability & Recapture Guidance:",
         "The cascaded quality filter provides explicit failure codes (low focus sharpness, improper pupil centering, underexposure) enabling community health extension workers to recapture diagnostic-grade fundus photos immediately.",
-        pt_size=18.5, space_after=5,
+        pt_size=18.5,
+        space_after=5,
     )
     add_bullet_item(
         kg_tf,
         "• Human-in-the-Loop Clinical Safeguards:",
         "All AI triage outputs include calibrated confidence scores and attribution maps, requiring final sign-off by a visiting ophthalmic clinical officer (OCO) rather than making automated autonomous clinical judgments.",
-        pt_size=18.5, space_after=0,
+        pt_size=18.5,
+        space_after=0,
     )
 
     # =========================================================================
@@ -765,29 +878,35 @@ def build_poster() -> tuple[Path, Path]:
         rtf,
         "• Macro Discrimination (24 Diseases):",
         "Evaluated strictly on the held-out 640-image RFMiD test partition, OptiscanAI achieves 0.872 macro AUC-ROC (95% CI: 0.846–0.896) and 0.357 macro AUPRC across all 24 held-out diagnostic conditions.",
-        pt_size=18.0, space_after=4,
+        pt_size=18.0,
+        space_after=4,
     )
     add_bullet_item(
         rtf,
         "• High-Prevalence Accuracy:",
         "Outstanding diagnostic accuracy on major preventable conditions: Myopia (AUC 0.996), Media Haze (0.974), Macular Degeneration (0.972), and Diabetic Retinopathy (0.967, AUPRC 0.873).",
-        pt_size=18.0, space_after=4,
+        pt_size=18.0,
+        space_after=4,
     )
     add_bullet_item(
         rtf,
         "• Power Bounds on Rare Classes:",
         "Diagnostic accuracy tracks positive training sample count (Fig. 2b); rare conditions (<20 test positives) exhibit wider bootstrap confidence intervals and require prospective validation.",
-        pt_size=18.0, space_after=4,
+        pt_size=18.0,
+        space_after=4,
     )
     add_bullet_item(
         rtf,
         "• Binary Referral Triage:",
         "High discriminative power for referral screening (AUC 0.952; Sensitivity 95.5%, Specificity 73.1%), safely sorting urgent specialist cases from routine checks.",
-        pt_size=18.0, space_after=0,
+        pt_size=18.0,
+        space_after=0,
     )
 
     # Fig 2 Image & Caption
-    slide.shapes.add_picture(str(fig2_png), Inches(COL2_L + 0.20), Inches(12.60), Inches(COL_W - 0.40), Inches(3.90))
+    slide.shapes.add_picture(
+        str(fig2_png), Inches(COL2_L + 0.20), Inches(12.60), Inches(COL_W - 0.40), Inches(3.90)
+    )
 
     cap2_box = slide.shapes.add_textbox(Inches(COL2_L), Inches(16.60), Inches(COL_W), Inches(0.35))
     cap2_box.text_frame.word_wrap = True
@@ -801,7 +920,9 @@ def build_poster() -> tuple[Path, Path]:
     c2_p.alignment = PP_ALIGN.CENTER
 
     # Fig 3 Image & Caption
-    slide.shapes.add_picture(str(fig3_png), Inches(COL2_L + 0.20), Inches(17.22), Inches(COL_W - 0.40), Inches(3.30))
+    slide.shapes.add_picture(
+        str(fig3_png), Inches(COL2_L + 0.20), Inches(17.22), Inches(COL_W - 0.40), Inches(3.30)
+    )
 
     cap3_box = slide.shapes.add_textbox(Inches(COL2_L), Inches(20.60), Inches(COL_W), Inches(0.48))
     cap3_box.text_frame.word_wrap = True
@@ -827,23 +948,28 @@ def build_poster() -> tuple[Path, Path]:
         otf,
         "• Probability Calibration Fix:",
         "Raw model probabilities suffer severe over-confidence (mean 0.251 vs 0.042 empirical rate; ECE 0.209), causing precision-floor thresholds to silence 5 disease channels. Monotone Platt scaling resolves ECE to 0.003 while strictly preserving ROC ranking.",
-        pt_size=18.0, space_after=4,
+        pt_size=18.0,
+        space_after=4,
     )
     add_bullet_item(
         otf,
         "• Operating Policy Optimization:",
         "Sensitivity target ≥ 0.90 restores detection across all 24 diseases (0 silent channels vs 6 uniform, 5 precision floor) with 81.1% sensitivity.",
-        pt_size=18.0, space_after=4,
+        pt_size=18.0,
+        space_after=4,
     )
     add_bullet_item(
         otf,
         "• INT8 Dynamic Quantization:",
         "Compresses model footprint by 74.7% (1224 MB → 310 MB) while preserving AUC (0.872 → 0.873). Distilled MobileNetV3 student operates at 5.4 MB ONNX and 102 ms median latency with 99.6% decision concordance.",
-        pt_size=18.0, space_after=0,
+        pt_size=18.0,
+        space_after=0,
     )
 
     # Table 2: Clinical Prevalence Transfer Table
-    t2_shape = slide.shapes.add_table(6, 5, Inches(COL2_L + 0.20), Inches(24.75), Inches(COL_W - 0.40), Inches(2.40))
+    t2_shape = slide.shapes.add_table(
+        6, 5, Inches(COL2_L + 0.20), Inches(24.75), Inches(COL_W - 0.40), Inches(2.40)
+    )
     tab2 = t2_shape.table
     tab2.columns[0].width = Inches(5.96)
     tab2.columns[1].width = Inches(2.20)
@@ -886,7 +1012,9 @@ def build_poster() -> tuple[Path, Path]:
             p.font.color.rgb = WHITE if r_i == 0 else (NAVY_LEAD if r_i == 1 else PURE_BLACK)
             p.alignment = PP_ALIGN.LEFT if c_i == 0 else PP_ALIGN.CENTER
 
-    t2_cap_box = slide.shapes.add_textbox(Inches(COL2_L), Inches(27.25), Inches(COL_W), Inches(0.32))
+    t2_cap_box = slide.shapes.add_textbox(
+        Inches(COL2_L), Inches(27.25), Inches(COL_W), Inches(0.32)
+    )
     t2_cap_box.text_frame.word_wrap = True
     t2_cap_box.text_frame.margin_top = Inches(0)
     c2_t_p = t2_cap_box.text_frame.paragraphs[0]
@@ -897,7 +1025,9 @@ def build_poster() -> tuple[Path, Path]:
     c2_t_p.font.color.rgb = NAVY_LEAD
     c2_t_p.alignment = PP_ALIGN.CENTER
 
-    out_sub_box = slide.shapes.add_textbox(Inches(COL2_L), Inches(27.67), Inches(COL_W), Inches(2.70))
+    out_sub_box = slide.shapes.add_textbox(
+        Inches(COL2_L), Inches(27.67), Inches(COL_W), Inches(2.70)
+    )
     os_tf = out_sub_box.text_frame
     os_tf.word_wrap = True
     os_tf.margin_top = Inches(0)
@@ -908,13 +1038,15 @@ def build_poster() -> tuple[Path, Path]:
         os_tf,
         "• Referral Bottleneck & Rule-Out Sieve Role:",
         "In community caseloads (5–10% prevalence), PPV drops from 93.1% to 15.8%–28.3%. Sizing tertiary referral capacity on raw benchmark PPV would overburden clinics by 3x–6x. However, NPV exceeds 99.3%, proving OptiscanAI's value as a frontline rule-out sieve.",
-        pt_size=18.0, space_after=4,
+        pt_size=18.0,
+        space_after=4,
     )
     add_bullet_item(
         os_tf,
         "• Explainability Faithfulness Audit:",
         "Grad-CAM (p=0.029) and Integrated Gradients (p=0.008) pass RISE deletion tests, confirming spatial saliency. Both fail insertion tests due to floor probabilities (min prob 0.064); maps must serve as clinician hints, not autonomous decisions.",
-        pt_size=18.0, space_after=0,
+        pt_size=18.0,
+        space_after=0,
     )
 
     # Section 8: Conclusions (Y: 30.55 to 35.10)
@@ -930,19 +1062,22 @@ def build_poster() -> tuple[Path, Path]:
         ctf,
         "• Foundation Model Adaptation:",
         "Parameter-efficient foundation model adaptation (RETFound + LoRA, 0.8% trainable params) delivers strong multi-disease ranking (AUC 0.872). Probability calibration is essential to prevent silent-channel triage failure, while INT8 edge distillation enables instant local inference on low-cost clinic hardware.",
-        pt_size=18.5, space_after=6,
+        pt_size=18.5,
+        space_after=6,
     )
     add_bullet_item(
         ctf,
         "• Clinical Separation Principle:",
         "High benchmark metrics on curated datasets do not guarantee clinical readiness. When transferring to rural primary care prevalence, PPV drops substantially; OptiscanAI is designed as a frontline rule-out sieve (NPV > 99.3%) that filters out healthy retinas and escalates suspected pathology to human clinicians.",
-        pt_size=18.5, space_after=6,
+        pt_size=18.5,
+        space_after=6,
     )
     add_bullet_item(
         ctf,
         "• Translational Roadmap:",
         "Future translation demands prospective multi-centre trials across Ugandan district health centres, validation with low-cost handheld fundus cameras, local mobile network integration, and Uganda National Drug Authority (NDA) regulatory clearance.",
-        pt_size=18.5, space_after=0,
+        pt_size=18.5,
+        space_after=0,
     )
 
     # Section 9: References (Y: 35.45 to 44.50)
@@ -955,14 +1090,38 @@ def build_poster() -> tuple[Path, Path]:
     rtf2.margin_right = Inches(0)
 
     refs = [
-        ("[1]", "S. Pachade, P. Porwal, D. Thulkar et al., “Retinal fundus multi-disease image dataset (RFMiD): A dataset for multi-disease detection research,” Data, vol. 6, no. 2, p. 14, 2021."),
-        ("[2]", "Y. Zhou, M. A. Chia, S. K. Wagner et al., “A foundation model for generalizable disease detection from retinal images,” Nature, vol. 622, pp. 156–163, 2023."),
-        ("[3]", "E. J. Hu, Y. Shen, P. Wallis et al., “LoRA: Low-rank adaptation of large language models,” in Proc. Int. Conf. Learning Representations (ICLR), 2022."),
-        ("[4]", "C. Guo, G. Pleiss, Y. Sun et al., “On calibration of modern neural networks,” in Proc. Int. Conf. Machine Learning (ICML), 2017, pp. 1321–1330."),
-        ("[5]", "K. Lekadir, A. Frangi, A. R. Porras et al., “FUTURE-AI: International consensus guideline for trustworthy and deployable artificial intelligence in healthcare,” BMJ, vol. 388, e081554, 2025."),
-        ("[6]", "G. S. Collins, K. G. M. Moons, P. Dhiman et al., “TRIPOD+AI statement: Updated guidance for reporting clinical prediction models,” BMJ, vol. 385, e078378, 2024."),
-        ("[7]", "A. S. Tejani, M. E. Klontzas, A. A. Gatti et al., “Checklist for Artificial Intelligence in Medical Imaging (CLAIM): 2024 update,” Radiology: Artificial Intelligence, vol. 6, no. 4, e240300, 2024."),
-        ("[8]", "E. Beede, E. Baylor, F. Hersch et al., “A human-centered evaluation of a deep learning system deployed in clinics for the detection of diabetic retinopathy,” in Proc. CHI Conf. Human Factors in Computing Systems, 2020, pp. 1–12."),
+        (
+            "[1]",
+            "S. Pachade, P. Porwal, D. Thulkar et al., “Retinal fundus multi-disease image dataset (RFMiD): A dataset for multi-disease detection research,” Data, vol. 6, no. 2, p. 14, 2021.",
+        ),
+        (
+            "[2]",
+            "Y. Zhou, M. A. Chia, S. K. Wagner et al., “A foundation model for generalizable disease detection from retinal images,” Nature, vol. 622, pp. 156–163, 2023.",
+        ),
+        (
+            "[3]",
+            "E. J. Hu, Y. Shen, P. Wallis et al., “LoRA: Low-rank adaptation of large language models,” in Proc. Int. Conf. Learning Representations (ICLR), 2022.",
+        ),
+        (
+            "[4]",
+            "C. Guo, G. Pleiss, Y. Sun et al., “On calibration of modern neural networks,” in Proc. Int. Conf. Machine Learning (ICML), 2017, pp. 1321–1330.",
+        ),
+        (
+            "[5]",
+            "K. Lekadir, A. Frangi, A. R. Porras et al., “FUTURE-AI: International consensus guideline for trustworthy and deployable artificial intelligence in healthcare,” BMJ, vol. 388, e081554, 2025.",
+        ),
+        (
+            "[6]",
+            "G. S. Collins, K. G. M. Moons, P. Dhiman et al., “TRIPOD+AI statement: Updated guidance for reporting clinical prediction models,” BMJ, vol. 385, e078378, 2024.",
+        ),
+        (
+            "[7]",
+            "A. S. Tejani, M. E. Klontzas, A. A. Gatti et al., “Checklist for Artificial Intelligence in Medical Imaging (CLAIM): 2024 update,” Radiology: Artificial Intelligence, vol. 6, no. 4, e240300, 2024.",
+        ),
+        (
+            "[8]",
+            "E. Beede, E. Baylor, F. Hersch et al., “A human-centered evaluation of a deep learning system deployed in clinics for the detection of diabetic retinopathy,” in Proc. CHI Conf. Human Factors in Computing Systems, 2020, pp. 1–12.",
+        ),
     ]
 
     for idx, (num, body) in enumerate(refs):
@@ -1037,4 +1196,3 @@ def build_poster() -> tuple[Path, Path]:
 
 if __name__ == "__main__":
     build_poster()
-

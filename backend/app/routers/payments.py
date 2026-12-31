@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.app.core.auth import AuthContext, get_auth_context
+from backend.app.core.auth import AuthContext, get_auth_context, get_current_user
 from backend.app.core.config import settings
 from backend.app.core.db import get_db
 from backend.app.models.membership import MembershipRole
@@ -178,12 +178,11 @@ async def mtn_subscription_callback(
         verify_hmac_signature,
     )
 
+    secret = settings.mobile_money.mtn_callback_secret
+    if not secret and settings.environment != "development":
+        raise HTTPException(status_code=503, detail="MTN callback signature secret not configured")
     body_bytes = await request.body()
-    if settings.mobile_money.mtn_callback_secret and not verify_hmac_signature(
-        body_bytes,
-        x_callback_signature,
-        settings.mobile_money.mtn_callback_secret,
-    ):
+    if secret and not verify_hmac_signature(body_bytes, x_callback_signature, secret):
         raise HTTPException(status_code=401, detail="Invalid signature")
 
     import json
@@ -240,7 +239,10 @@ class PaymentRequestBody(BaseModel):
 
 
 @router.post("/request")
-async def request_payment(body: PaymentRequestBody):
+async def request_payment(
+    body: PaymentRequestBody,
+    _user=Depends(get_current_user),
+):
     """Initiate referral transport payment to patient's phone."""
     from backend.app.integrations.mobile_money.client import MobileMoneyClient
 
@@ -269,7 +271,11 @@ async def request_payment(body: PaymentRequestBody):
 
 
 @router.get("/status/{tx_id}")
-async def payment_status(tx_id: str, provider: str = "mtn"):
+async def payment_status(
+    tx_id: str,
+    provider: str = "mtn",
+    _user=Depends(get_current_user),
+):
     """Check payment status."""
     from backend.app.integrations.mobile_money.client import MobileMoneyClient
 
@@ -279,7 +285,27 @@ async def payment_status(tx_id: str, provider: str = "mtn"):
 
 
 @router.post("/callback/mtn")
-async def mtn_transport_callback(body: dict):
-    """MTN MoMo referral-transport webhook (signature verification TODO Phase E)."""
-    logger.info("MTN transport callback: %s", body)
+async def mtn_transport_callback(
+    request: Request,
+    x_callback_signature: str = Header(default="", alias="x-callback-signature"),
+):
+    """MTN MoMo referral-transport webhook with HMAC signature verification."""
+    import json
+
+    from backend.app.services.momo_billing_service import verify_hmac_signature
+
+    secret = settings.mobile_money.mtn_callback_secret
+    if not secret and settings.environment != "development":
+        raise HTTPException(status_code=503, detail="MTN callback signature secret not configured")
+    body_bytes = await request.body()
+    if secret and not verify_hmac_signature(body_bytes, x_callback_signature, secret):
+        raise HTTPException(status_code=401, detail="Invalid signature")
+    try:
+        body = json.loads(body_bytes.decode())
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    logger.info(
+        "MTN transport callback received (keys=%s)",
+        sorted(body.keys()) if isinstance(body, dict) else [],
+    )
     return {"status": "received"}

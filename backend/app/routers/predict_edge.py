@@ -8,14 +8,18 @@ corresponding model has not been loaded.
 
 from __future__ import annotations
 
-import io
+import asyncio
 import logging
+import uuid
 from typing import Optional
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from PIL import Image
 
+from backend.app.core.auth import TokenPayload, get_current_user
 from backend.app.core.config import settings
+from backend.app.core.quota import check_scan_quota_inline, record_scan_usage
+from backend.app.core.uploads import read_upload_bounded, validate_and_open_image
 
 logger = logging.getLogger(__name__)
 
@@ -88,45 +92,8 @@ def _get_runtime():
 
 
 async def _validate_and_open(file: UploadFile) -> Image.Image:
-    """Read, validate, and return a PIL Image from an upload.
-
-    Raises ``HTTPException`` on invalid input.
-    """
-    if not file.content_type or not file.content_type.startswith("image/"):
-        raise HTTPException(
-            status_code=400,
-            detail="File must be an image (JPEG/PNG).",
-        )
-
-    contents = await file.read()
-    if len(contents) > settings.max_upload_size:
-        raise HTTPException(
-            status_code=413,
-            detail=f"File too large (max {settings.max_upload_size // 1024 // 1024}MB).",
-        )
-
-    # Magic-byte validation
-    if len(contents) < 4:
-        raise HTTPException(status_code=400, detail="File too small to be a valid image.")
-    header = contents[:4]
-    if not (header[:2] == b"\xff\xd8" or header[:4] == b"\x89PNG"):
-        raise HTTPException(
-            status_code=400,
-            detail="Unsupported image format. Only JPEG and PNG are accepted.",
-        )
-
-    try:
-        image = Image.open(io.BytesIO(contents))
-        image.verify()
-        image = Image.open(io.BytesIO(contents))  # re-open after verify
-    except (OSError, SyntaxError) as exc:
-        logger.warning("Invalid image upload: %s", exc)
-        raise HTTPException(status_code=400, detail="Invalid or corrupted image file.")
-
-    if image.width < 32 or image.height < 32:
-        raise HTTPException(status_code=400, detail="Image too small (minimum 32x32).")
-
-    return image
+    contents = await read_upload_bounded(file, settings.max_upload_size)
+    return validate_and_open_image(contents)
 
 
 # ---------------------------------------------------------------------------
@@ -134,16 +101,34 @@ async def _validate_and_open(file: UploadFile) -> Image.Image:
 # ---------------------------------------------------------------------------
 
 
+def _check_fundus_gate(image: Image.Image) -> None:
+    from src.data.fundus_gate_v2 import gate_image
+
+    gate_result = gate_image(image)
+    if not gate_result.passed:
+        detail = {
+            "error": "non_fundus_image",
+            "message": gate_result.reason,
+            "confidence": gate_result.confidence,
+            "layer": gate_result.layer,
+            "checks": gate_result.checks,
+        }
+        if hasattr(gate_result, "fused_confidence"):
+            detail["fundus_confidence"] = gate_result.fused_confidence
+        if hasattr(gate_result, "failed_checks") and gate_result.failed_checks:
+            detail["failed_checks"] = gate_result.failed_checks
+        raise HTTPException(status_code=422, detail=detail)
+
+
 @router.post("/onnx")
 async def predict_onnx(
     file: UploadFile = File(...),
     threshold: Optional[float] = Query(None, ge=0.0, le=1.0),
+    request: Request = None,
+    response: Response = None,
+    _user: TokenPayload = Depends(get_current_user),
 ):
-    """Run inference using the ONNX Runtime backend.
-
-    Returns the same prediction schema as ``/api/v1/predict`` with an
-    additional ``runtime_format`` field set to ``"onnx"``.
-    """
+    """Run inference using the ONNX Runtime backend."""
     runtime = _get_runtime()
 
     if "onnx" not in runtime.get_loaded_formats():
@@ -153,15 +138,23 @@ async def predict_onnx(
         )
 
     image = await _validate_and_open(file)
+    billing_ctx = await check_scan_quota_inline(request, response) if request is not None else None
+    await asyncio.to_thread(_check_fundus_gate, image)
 
     try:
-        result = runtime.predict_onnx(image, threshold=threshold)
+        result = await asyncio.to_thread(runtime.predict_onnx, image, threshold=threshold)
     except Exception:
         logger.exception("ONNX prediction failed")
         raise HTTPException(
             status_code=500,
             detail="ONNX inference failed.",
         )
+
+    if billing_ctx is not None:
+        try:
+            await record_scan_usage(billing_ctx, str(uuid.uuid4()))
+        except Exception as exc:
+            logger.warning("Failed to record ONNX usage event: %s", exc)
 
     return {"success": True, **result}
 
@@ -170,12 +163,11 @@ async def predict_onnx(
 async def predict_coreml(
     file: UploadFile = File(...),
     threshold: Optional[float] = Query(None, ge=0.0, le=1.0),
+    request: Request = None,
+    response: Response = None,
+    _user: TokenPayload = Depends(get_current_user),
 ):
-    """Run inference using the CoreML backend (Apple Silicon).
-
-    Returns the same prediction schema as ``/api/v1/predict`` with an
-    additional ``runtime_format`` field set to ``"coreml"``.
-    """
+    """Run inference using the CoreML backend (Apple Silicon)."""
     runtime = _get_runtime()
 
     loaded = runtime.get_loaded_formats()
@@ -186,15 +178,23 @@ async def predict_coreml(
         )
 
     image = await _validate_and_open(file)
+    billing_ctx = await check_scan_quota_inline(request, response) if request is not None else None
+    await asyncio.to_thread(_check_fundus_gate, image)
 
     try:
-        result = runtime.predict_coreml(image, threshold=threshold)
+        result = await asyncio.to_thread(runtime.predict_coreml, image, threshold=threshold)
     except Exception:
         logger.exception("CoreML prediction failed")
         raise HTTPException(
             status_code=500,
             detail="CoreML inference failed.",
         )
+
+    if billing_ctx is not None:
+        try:
+            await record_scan_usage(billing_ctx, str(uuid.uuid4()))
+        except Exception as exc:
+            logger.warning("Failed to record CoreML usage event: %s", exc)
 
     return {"success": True, **result}
 
@@ -204,13 +204,11 @@ async def predict_quantized(
     file: UploadFile = File(...),
     threshold: Optional[float] = Query(None, ge=0.0, le=1.0),
     precision: str = Query("int8", description="Quantization precision (int8, fp16)"),
+    request: Request = None,
+    response: Response = None,
+    _user: TokenPayload = Depends(get_current_user),
 ):
-    """Run inference using a quantized PyTorch model.
-
-    The ``precision`` query parameter selects the quantization flavour.
-    Returns the same prediction schema as ``/api/v1/predict`` with an
-    additional ``runtime_format`` field.
-    """
+    """Run inference using a quantized PyTorch model."""
     runtime = _get_runtime()
 
     loaded = runtime.get_loaded_formats()
@@ -221,15 +219,23 @@ async def predict_quantized(
         )
 
     image = await _validate_and_open(file)
+    billing_ctx = await check_scan_quota_inline(request, response) if request is not None else None
+    await asyncio.to_thread(_check_fundus_gate, image)
 
     try:
-        result = runtime.predict_quantized(image, threshold=threshold)
+        result = await asyncio.to_thread(runtime.predict_quantized, image, threshold=threshold)
     except Exception:
         logger.exception("Quantized prediction failed")
         raise HTTPException(
             status_code=500,
             detail="Quantized inference failed.",
         )
+
+    if billing_ctx is not None:
+        try:
+            await record_scan_usage(billing_ctx, str(uuid.uuid4()))
+        except Exception as exc:
+            logger.warning("Failed to record quantized usage event: %s", exc)
 
     result["precision"] = precision
     return {"success": True, **result}

@@ -4,6 +4,8 @@ All Phase 1-4 features are opt-in via nested settings with env_nested_delimiter=
 Example: TELEMETRY__ENABLED=true, MLFLOW__TRACKING_URI=http://mlflow:5000
 """
 
+import os
+
 from pydantic import BaseModel, SecretStr, model_validator
 from pydantic_settings import BaseSettings
 
@@ -458,6 +460,26 @@ class PrivacySettings(BaseModel):
     anonymize_exports: bool = True
 
 
+class LocalLLMSettings(BaseModel):
+    """Local OpenAI-compatible GGUF server (llama.cpp) for reasoning and embeddings."""
+
+    enabled: bool = False
+    prefer_local: bool = True
+    base_url: str = "http://127.0.0.1:18081/v1"
+    api_key: SecretStr = SecretStr("local-gguf")
+    model: str = "Qwen3-8B-Q4_K_M"
+    model_path: str = ""
+    embedding_url: str = "http://127.0.0.1:18082/v1"
+    embedding_model: str = "bge-m3-q8_0"
+    embedding_model_path: str = ""
+    temperature: float = 0.2
+    timeout_seconds: float = 60.0
+    max_concurrent: int = 1
+    cache_ttl_seconds: int = 300
+    cache_max_entries: int = 64
+    disable_thinking: bool = True
+
+
 # ── Main Settings ────────────────────────────────────────────────────────────
 
 
@@ -527,6 +549,7 @@ class Settings(BaseSettings):
 
     # Prediction logging
     prediction_log_dir: str = "logs/predictions"
+    sla_max_latency_p99_ms: float | None = None
 
     # Regulatory
     regulatory_mode: str = "research"  # research | ce_marked | fda_cleared
@@ -572,6 +595,7 @@ class Settings(BaseSettings):
     fairness: FairnessSettings = FairnessSettings()
     model_card: ModelCardSettings = ModelCardSettings()
     sunbird: SunbirdSettings = SunbirdSettings()
+    local_llm: LocalLLMSettings = LocalLLMSettings()
     fundus_gate: FundusGateSettings = FundusGateSettings()
     offline_rag: OfflineRAGSettings = OfflineRAGSettings()
     quantization: QuantizationSettings = QuantizationSettings()
@@ -602,24 +626,20 @@ class Settings(BaseSettings):
 
     model_config = {
         "env_prefix": "",
-        "env_file": ".env",
+        "env_file": os.environ.get("OPTISCAN_ENV_FILE", ".env") or None,
         "extra": "ignore",
         "env_nested_delimiter": "__",
     }
 
     @model_validator(mode="after")
     def _guard_production_secrets(self) -> "Settings":
-        """Abort startup if production is left on the default JWT secret.
-
-        A misconfigured Crane Cloud env (ENVIRONMENT=production but no
-        JWT_SECRET set) would otherwise sign tokens with a publicly-known
-        secret, making them forgeable. Fail fast instead of serving insecure.
-        """
-        if self.environment == "production" and self.jwt_secret == DEFAULT_JWT_SECRET:
+        """Abort startup if staging or production uses a weak or placeholder JWT secret."""
+        if self.environment in {"production", "staging"} and (
+            self.jwt_secret == DEFAULT_JWT_SECRET or len(self.jwt_secret.strip()) < 32
+        ):
             raise ValueError(
-                "JWT_SECRET must be set to a strong, unique value in production. "
-                "environment=production but jwt_secret is still the default placeholder — "
-                "set the JWT_SECRET environment variable before starting the app."
+                "JWT_SECRET must be set to a strong, unique value (>=32 chars) in staging/production. "
+                "Set the JWT_SECRET environment variable before starting the app."
             )
         return self
 

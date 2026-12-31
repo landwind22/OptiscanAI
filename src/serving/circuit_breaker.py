@@ -136,6 +136,8 @@ class CircuitBreaker:
 
         if current_state == CircuitState.HALF_OPEN:
             async with self._lock:
+                if self._state == CircuitState.OPEN:
+                    self._state = CircuitState.HALF_OPEN
                 if self._half_open_calls >= self.half_open_max_calls:
                     self._stats.rejected_calls += 1
                     if fallback is not None:
@@ -159,8 +161,7 @@ class CircuitBreaker:
         self._stats.successful_calls += 1
         self._stats.last_success_time = time.monotonic()
 
-        if self._state == CircuitState.HALF_OPEN:
-            # Recovery confirmed — close the circuit
+        if self._state == CircuitState.HALF_OPEN or self.state == CircuitState.HALF_OPEN:
             async with self._lock:
                 self._half_open_calls = 0
             await self._transition(CircuitState.CLOSED)

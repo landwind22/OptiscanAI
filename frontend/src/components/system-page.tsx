@@ -4,16 +4,20 @@ import { fetchSystemInfo, fetchKnowledgeGraph, fetchAgentStatus, fetchAgentEvent
 import { BenchmarkPanel } from "@/components/benchmark-panel";
 
 function InfoRow({ label, value, badge }: { label: string; value: string | number | null; badge?: "green" | "amber" | "red" }) {
-  const badgeColors = { green: "bg-emerald-100 text-emerald-700", amber: "bg-amber-100 text-amber-700", red: "bg-red-100 text-red-700" };
+  const badgeColors = {
+    green: "bg-emerald-50 text-emerald-900 border-emerald-300",
+    amber: "bg-amber-50 text-amber-900 border-amber-300",
+    red: "bg-red-50 text-red-900 border-red-300",
+  };
   return (
-    <div className="flex items-center justify-between py-2 border-b border-slate-50 last:border-0">
-      <span className="text-sm text-slate-500">{label}</span>
+    <div className="flex items-center justify-between py-2.5 border-b border-slate-100 last:border-0 gap-3">
+      <span className="text-sm text-slate-600 font-medium">{label}</span>
       {badge ? (
-        <span className={`text-xs font-medium px-2.5 py-0.5 rounded-full ${badgeColors[badge]}`}>
+        <span className={`text-xs font-bold px-2.5 py-0.5 rounded-full border ${badgeColors[badge]}`}>
           {String(value)}
         </span>
       ) : (
-        <span className="text-sm font-medium text-slate-700 font-mono">{String(value ?? "N/A")}</span>
+        <span className="text-sm font-bold text-slate-900 font-mono tabular-nums text-right">{String(value ?? "N/A")}</span>
       )}
     </div>
   );
@@ -223,9 +227,84 @@ export function SystemPage() {
         </div>
       )}
 
+      {sys && (sys.local_llm || sys.offline_rag) && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
+          {sys.local_llm && (
+            <section className="card-tactile">
+              <div className="px-5 py-4 border-b-2 border-slate-200 bg-slate-50 flex items-center justify-between">
+                <h2 className="font-bold text-base text-slate-900">Local Quantized GGUF Runtime</h2>
+                <span
+                  className={`text-xs font-bold px-2.5 py-0.5 rounded-full border ${
+                    sys.local_llm.reachable
+                      ? "bg-emerald-50 text-emerald-900 border-emerald-300"
+                      : "bg-amber-50 text-amber-900 border-amber-300"
+                  }`}
+                >
+                  {sys.local_llm.reachable ? "Reachable" : "Unavailable"}
+                </span>
+              </div>
+              <div className="px-5 py-2">
+                <InfoRow label="Active Provider" value={sys.local_llm.active_provider} />
+                <InfoRow label="Chat Model" value={sys.local_llm.active_model} />
+                <InfoRow
+                  label="Embedding Server"
+                  value={sys.local_llm.embedding_reachable ? sys.local_llm.embedding_model : "Offline"}
+                  badge={sys.local_llm.embedding_reachable ? "green" : "amber"}
+                />
+                <InfoRow
+                  label="Fallback Chain"
+                  value={sys.local_llm.fallback_chain.join(" → ")}
+                />
+                <InfoRow
+                  label="Response Cache"
+                  value={`${sys.local_llm.cache.entries}/${sys.local_llm.cache.max_entries} (hits: ${sys.local_llm.cache.hits})`}
+                />
+                {Object.entries(sys.local_llm.circuit_breakers).map(([name, cb]) => (
+                  <InfoRow
+                    key={name}
+                    label={`Breaker: ${name}`}
+                    value={cb.state.toUpperCase()}
+                    badge={cb.state === "closed" ? "green" : cb.state === "half_open" ? "amber" : "red"}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+
+          {sys.offline_rag && (
+            <section className="card-tactile">
+              <div className="px-5 py-4 border-b-2 border-slate-200 bg-slate-50 flex items-center justify-between">
+                <h2 className="font-bold text-base text-slate-900">Offline Clinical RAG</h2>
+                <span
+                  className={`text-xs font-bold px-2.5 py-0.5 rounded-full border ${
+                    sys.offline_rag.loaded
+                      ? "bg-emerald-50 text-emerald-900 border-emerald-300"
+                      : "bg-slate-100 text-slate-700 border-slate-300"
+                  }`}
+                >
+                  {sys.offline_rag.loaded
+                    ? "Index Loaded"
+                    : sys.offline_rag.enabled
+                      ? "Not Loaded"
+                      : "Disabled"}
+                </span>
+              </div>
+              <div className="px-5 py-2">
+                <InfoRow label="Enabled" value={sys.offline_rag.enabled ? "Yes" : "No"} badge={sys.offline_rag.enabled ? "green" : "amber"} />
+                <InfoRow label="Passages Indexed" value={sys.offline_rag.num_passages ?? 0} />
+                <InfoRow label="Embedder" value={sys.offline_rag.embedder_type ?? "none"} />
+                <InfoRow label="Vector Backend" value={sys.offline_rag.index_backend ?? "none"} />
+                <InfoRow label="Embedding Dim" value={sys.offline_rag.embed_dim ?? 0} />
+                <InfoRow label="SLA p99 Target" value={`${sys.infrastructure.sla_target_p99_ms ?? 500} ms`} />
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
       {/* Performance Benchmarks */}
-      <div className="space-y-2">
-        <h2 className="text-xs font-semibold text-slate-500 uppercase tracking-wide">
+      <div className="space-y-2.5">
+        <h2 className="text-sm font-bold text-slate-900">
           Live Performance Metrics
         </h2>
         <BenchmarkPanel />

@@ -141,7 +141,9 @@ class ModelService:
             f"{self.kg.get_edge_count()} relationships"
         )
 
-        model_path = PROJECT_ROOT / settings.model_path
+        model_path = Path(settings.model_path)
+        if not model_path.is_absolute():
+            model_path = PROJECT_ROOT / model_path
         # The checkpoint can be unreadable for several recoverable reasons:
         # absent (volume not mounted, dev box), a Git-LFS pointer text
         # (CI checkout missed the smudge or exhausted LFS bandwidth), or
@@ -246,6 +248,12 @@ class ModelService:
                     )
             self.model.to(self.device)
             self.model.eval()
+            try:
+                with torch.no_grad():
+                    dummy = torch.zeros(1, 3, 224, 224, device=self.device)
+                    _ = self.model(dummy)
+            except Exception as exc:
+                logger.debug("Model warmup skipped: %s", exc)
             self._loaded = True
             logger.info(f"Model loaded from {model_path}")
         else:

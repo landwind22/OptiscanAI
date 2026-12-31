@@ -183,7 +183,9 @@ class EventBus:
                         exc_info=True,
                     )
         else:
-            logger.debug(f"Event {event.type.value} from {event.source} — no in-process subscribers")
+            logger.debug(
+                f"Event {event.type.value} from {event.source} — no in-process subscribers"
+            )
 
         # Publish to external durable transport (NATS JetStream / Kafka) if configured
         if self._external_transport is not None:
