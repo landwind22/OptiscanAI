@@ -134,13 +134,6 @@ class OfflineRAGPipeline:
                 cls._instance._shutdown()
                 cls._instance = None
 
-    @classmethod
-    def shutdown_if_loaded(cls) -> None:
-        with cls._lock:
-            if cls._instance is not None:
-                cls._instance._shutdown()
-                cls._instance = None
-
     # -- Init / teardown ----------------------------------------------------
 
     def __init__(
@@ -201,8 +194,8 @@ class OfflineRAGPipeline:
             if self._http_client is not None:
                 try:
                     self._http_client.close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Offline RAG HTTP client close error: %s", exc)
                 self._http_client = None
         self._loaded = False
         logger.info("Offline RAG pipeline shut down")

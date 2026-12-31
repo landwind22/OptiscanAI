@@ -99,7 +99,7 @@ export function ReviewPage() {
     resolve.mutate({ id: requestId, decision, notes });
   };
 
-  const statsUnavailable = stats.isLoading || stats.isError;
+  const statsUnavailable = stats.isLoading || stats.isError || stats.data === undefined;
   const totalCount = stats.data?.total ?? 0;
   const resolvedCount = stats.data?.resolved ?? 0;
   const pendingCount = stats.data?.pending ?? 0;
@@ -270,26 +270,43 @@ export function ReviewPage() {
                   </div>
 
                   {(review.priority === "urgent" || review.priority === "high") && (
-                    <label
-                      className={`flex items-start gap-2.5 rounded-xl border-2 px-3 py-2.5 text-xs font-bold cursor-pointer ${
-                        confirmErrorId === review.request_id && !confirmedById[review.request_id]
-                          ? "border-red-500 bg-red-50 text-red-950 animate-shake-gentle"
-                          : "border-slate-200 bg-slate-50 text-slate-800"
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={Boolean(confirmedById[review.request_id])}
-                        onChange={(e) => {
-                          setConfirmedById((prev) => ({ ...prev, [review.request_id]: e.target.checked }));
-                          if (e.target.checked && confirmErrorId === review.request_id) setConfirmErrorId(null);
-                        }}
-                        className="mt-0.5 h-4 w-4 accent-teal-700 shrink-0"
-                      />
-                      <span>
-                        I independently inspected the fundus image and attribution map before confirming this {review.priority} finding.
-                      </span>
-                    </label>
+                    <div>
+                      <label
+                        className={`flex items-start gap-2.5 rounded-xl border-2 px-3 py-2.5 text-xs font-bold cursor-pointer ${
+                          confirmErrorId === review.request_id && !confirmedById[review.request_id]
+                            ? "border-red-500 bg-red-50 text-red-950 animate-shake-gentle"
+                            : "border-slate-200 bg-slate-50 text-slate-800"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={Boolean(confirmedById[review.request_id])}
+                          aria-invalid={confirmErrorId === review.request_id && !confirmedById[review.request_id]}
+                          aria-describedby={
+                            confirmErrorId === review.request_id && !confirmedById[review.request_id]
+                              ? `review-confirm-err-${review.request_id}`
+                              : undefined
+                          }
+                          onChange={(e) => {
+                            setConfirmedById((prev) => ({ ...prev, [review.request_id]: e.target.checked }));
+                            if (e.target.checked && confirmErrorId === review.request_id) setConfirmErrorId(null);
+                          }}
+                          className="mt-0.5 h-4 w-4 accent-teal-700 shrink-0"
+                        />
+                        <span>
+                          I independently inspected the fundus image and attribution map before confirming this {review.priority} finding.
+                        </span>
+                      </label>
+                      {confirmErrorId === review.request_id && !confirmedById[review.request_id] && (
+                        <p
+                          id={`review-confirm-err-${review.request_id}`}
+                          role="alert"
+                          className="text-xs font-bold text-red-700 mt-1"
+                        >
+                          Check this box to attest independent inspection before confirming a {review.priority} finding.
+                        </p>
+                      )}
+                    </div>
                   )}
 
                   <div className="flex flex-wrap gap-2">

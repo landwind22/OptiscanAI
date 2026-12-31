@@ -2,10 +2,10 @@
 
 import { useEffect, useRef, useCallback, useState } from "react";
 import { useVoiceStore } from "@/stores/voice-store";
+import { downsampleToPcm16, TARGET_SAMPLE_RATE } from "@/lib/audio-pcm";
 
 const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 30000;
-const TARGET_SAMPLE_RATE = 16000;
 
 interface VoiceEvent {
   type:
@@ -39,30 +39,6 @@ function buildWsUrl(): string {
     return `${protocol}//${window.location.host}/v1/voice/stream`;
   }
   return "ws://localhost:8088/v1/voice/stream";
-}
-
-function downsampleToPcm16(input: Float32Array, inputRate: number, targetRate: number): ArrayBuffer {
-  let samples = input;
-  if (inputRate !== targetRate) {
-    const ratio = inputRate / targetRate;
-    const newLen = Math.max(1, Math.round(input.length / ratio));
-    const resampled = new Float32Array(newLen);
-    for (let i = 0; i < newLen; i++) {
-      const idx = i * ratio;
-      const i0 = Math.floor(idx);
-      const i1 = Math.min(i0 + 1, input.length - 1);
-      const frac = idx - i0;
-      resampled[i] = input[i0] * (1 - frac) + input[i1] * frac;
-    }
-    samples = resampled;
-  }
-  const buf = new ArrayBuffer(samples.length * 2);
-  const view = new DataView(buf);
-  for (let i = 0; i < samples.length; i++) {
-    const s = Math.max(-1, Math.min(1, samples[i]));
-    view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-  }
-  return buf;
 }
 
 export interface UseVoiceWebSocketReturn {
@@ -119,7 +95,10 @@ export function useVoiceWebSocket(): UseVoiceWebSocketReturn {
     activeSourcesRef.current.forEach((src) => {
       try {
         src.stop();
-      } catch {
+      } catch (err) {
+        if (!(err instanceof DOMException && err.name === "InvalidStateError")) {
+          throw err;
+        }
       }
     });
     activeSourcesRef.current.clear();
@@ -281,7 +260,12 @@ export function useVoiceWebSocket(): UseVoiceWebSocketReturn {
 
   const connect = useCallback(() => {
     if (isUnmountedRef.current || isOffline) return;
-    if (wsRef.current?.readyState === WebSocket.OPEN) return;
+    if (
+      wsRef.current?.readyState === WebSocket.OPEN ||
+      wsRef.current?.readyState === WebSocket.CONNECTING
+    ) {
+      return;
+    }
 
     const url = buildWsUrl();
     const ws = new WebSocket(url);
@@ -289,19 +273,25 @@ export function useVoiceWebSocket(): UseVoiceWebSocketReturn {
     wsRef.current = ws;
 
     ws.onopen = () => {
+      if (wsRef.current !== ws) return;
       setIsConnected(true);
       setLastError(null);
       reconnectAttemptRef.current = 0;
       ws.send(JSON.stringify({ type: "config", language: languageRef.current }));
     };
 
-    ws.onmessage = handleMessage;
+    ws.onmessage = (event) => {
+      if (wsRef.current !== ws) return;
+      handleMessage(event);
+    };
 
     ws.onerror = () => {
+      if (wsRef.current !== ws) return;
       setIsConnected(false);
     };
 
     ws.onclose = (event) => {
+      if (wsRef.current !== ws) return;
       setIsConnected(false);
       wsRef.current = null;
       if (isUnmountedRef.current) return;
@@ -388,6 +378,9 @@ export function useVoiceWebSocket(): UseVoiceWebSocketReturn {
       }
 
       audioCtx = new AudioContext();
+      if (audioCtx.state === "suspended") {
+        await audioCtx.resume();
+      }
       const source = audioCtx.createMediaStreamSource(stream);
       const analyser = audioCtx.createAnalyser();
       analyser.fftSize = 2048;
@@ -412,10 +405,19 @@ export function useVoiceWebSocket(): UseVoiceWebSocketReturn {
       setLastError(null);
       setIsListening(true);
       setMode("listening");
-    } catch {
+    } catch (err) {
       stream?.getTracks().forEach((t) => t.stop());
       audioCtx?.close().catch(() => {});
-      setLastError("Microphone permission denied or unavailable.");
+      const isDenied =
+        err instanceof DOMException &&
+        (err.name === "NotAllowedError" || err.name === "PermissionDeniedError");
+      setLastError(
+        isDenied
+          ? "Microphone permission denied."
+          : err instanceof Error && err.message
+            ? `Microphone initialization failed: ${err.message}`
+            : "Microphone unavailable.",
+      );
       setMode("idle");
     } finally {
       isStartingRef.current = false;
@@ -435,8 +437,10 @@ export function useVoiceWebSocket(): UseVoiceWebSocketReturn {
     setIsListening(false);
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: "audio_end" }));
+      setMode("processing");
+    } else {
+      setMode("idle");
     }
-    setMode("processing");
   }, [setMode]);
 
   const sendImageWithTranscript = useCallback(

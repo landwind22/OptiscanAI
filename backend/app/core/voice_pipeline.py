@@ -88,11 +88,16 @@ def decode_audio_bytes(
                 channels = wav_in.getnchannels()
                 sample_width = wav_in.getsampwidth()
                 sample_rate = wav_in.getframerate()
-                frames = wav_in.readframes(wav_in.getnframes())
-            if channels < 1 or channels > _MAX_WAV_CHANNELS:
-                raise ValueError(f"Unsupported channel count: {channels}")
-            if sample_rate < _MIN_WAV_RATE or sample_rate > _MAX_WAV_RATE:
-                raise ValueError(f"Unsupported sample rate: {sample_rate}")
+                nframes = wav_in.getnframes()
+                if channels < 1 or channels > _MAX_WAV_CHANNELS:
+                    raise ValueError(f"Unsupported channel count: {channels}")
+                if sample_rate < _MIN_WAV_RATE or sample_rate > _MAX_WAV_RATE:
+                    raise ValueError(f"Unsupported sample rate: {sample_rate}")
+                if sample_width not in (1, 2):
+                    raise ValueError(f"Unsupported WAV sample width: {sample_width}")
+                if nframes / float(sample_rate) > _MAX_AUDIO_SECONDS:
+                    raise ValueError(f"Audio duration exceeds {_MAX_AUDIO_SECONDS}s limit.")
+                frames = wav_in.readframes(nframes)
             if sample_width == 2:
                 audio_i16 = np.frombuffer(frames[: len(frames) & ~1], dtype=np.int16)
                 if channels > 1:
@@ -103,14 +108,12 @@ def decode_audio_bytes(
                     )
                 else:
                     audio_f32 = audio_i16.astype(np.float32) / 32768.0
-            elif sample_width == 1:
+            else:
                 audio_u8 = np.frombuffer(frames, dtype=np.uint8)
                 audio_f32 = (audio_u8.astype(np.float32) - 128.0) / 128.0
                 if channels > 1:
                     usable = (audio_f32.size // channels) * channels
                     audio_f32 = audio_f32[:usable].reshape(-1, channels).mean(axis=1)
-            else:
-                raise ValueError(f"Unsupported WAV sample width: {sample_width}")
             audio_f32 = _resample_linear(audio_f32, sample_rate, target_rate)
             pcm16 = (np.clip(audio_f32, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
             return audio_f32, pcm16
@@ -142,6 +145,9 @@ class VoicePipeline:
         self.tts = tts
         self.session = session
         self._tts_task: Optional[asyncio.Task] = None
+        self._last_partial_at: float = 0.0
+        self._partial_interval_s: float = 1.0
+        self._partial_running: bool = False
 
     async def process_audio_chunk(self, chunk: bytes) -> list[VoiceEvent]:
         events: list[VoiceEvent] = []
@@ -181,14 +187,22 @@ class VoicePipeline:
 
         self.asr.feed_audio(audio_np)
 
-        partial = await asyncio.to_thread(self.asr.transcribe_partial, locale)
-        if partial and partial.available and partial.text.strip():
-            events.append(VoiceEvent("partial_transcription", data=partial.text))
+        now = time.monotonic()
+        if not self._partial_running and (now - self._last_partial_at) >= self._partial_interval_s:
+            self._partial_running = True
+            self._last_partial_at = now
+            try:
+                partial = await asyncio.to_thread(self.asr.transcribe_partial, locale)
+            finally:
+                self._partial_running = False
+            if partial and partial.available and partial.text.strip():
+                events.append(VoiceEvent("partial_transcription", data=partial.text))
 
         return events
 
     async def handle_audio_end(self) -> list[VoiceEvent]:
         events: list[VoiceEvent] = []
+        self._last_partial_at = 0.0
         locale = normalize_locale(self.session.language)
         result = await asyncio.to_thread(self.asr.transcribe_final, locale)
         if not result.available:
@@ -208,12 +222,6 @@ class VoicePipeline:
         return events
 
     async def generate_response(self, text: str) -> AsyncIterator[VoiceEvent | bytes]:
-        yield VoiceEvent(
-            "response_start",
-            sample_rate=self.tts.sample_rate,
-            backend=self.tts.backend_name,
-        )
-
         tts_config = TTSConfig(
             language=self.session.language,
             speech_rate=self.session.speech_rate,
@@ -222,13 +230,28 @@ class VoicePipeline:
         )
 
         t0 = time.perf_counter()
-        async for audio_chunk in self.tts.synthesize_stream(text, tts_config):
-            yield audio_chunk
+        pcm, out_rate = await asyncio.to_thread(self.tts.synthesize_pcm, text, tts_config)
+        yield VoiceEvent(
+            "response_start",
+            sample_rate=out_rate,
+            backend=self.tts.backend_name,
+        )
+        yield VoiceEvent("response_chunk", data=text)
+
+        if pcm:
+            async for audio_chunk in self.tts.stream_pcm(pcm, out_rate, tts_config):
+                yield audio_chunk
+        elif not self.tts.is_available:
+            async for audio_chunk in self.tts.synthesize_stream(text, tts_config):
+                yield audio_chunk
 
         self.session.total_tts_ms += (time.perf_counter() - t0) * 1000
-        yield VoiceEvent("response_end")
+        if not self.tts._cancelled:
+            yield VoiceEvent("response_end")
 
     def reset(self) -> None:
+        self._last_partial_at = 0.0
+        self._partial_running = False
         self.vad.reset()
         self.asr.reset()
 

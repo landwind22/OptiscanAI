@@ -132,13 +132,17 @@ async def voice_synthesize(payload: SynthesizeRequest):
         sample_rate=tts.sample_rate,
         locale=normalize_locale(payload.language),
     )
-    wav_bytes = await asyncio.to_thread(tts.synthesize_wav_bytes, payload.text, cfg)
+    try:
+        wav_bytes, out_rate = await asyncio.to_thread(tts.synthesize_wav_strict, payload.text, cfg)
+    except RuntimeError as exc:
+        logger.error("Local TTS synthesis failed: %s", exc)
+        raise HTTPException(502, "Local TTS synthesis failed.") from exc
     return Response(
         content=wav_bytes,
         media_type="audio/wav",
         headers={
             "X-TTS-Backend": tts.backend_name,
-            "X-Sample-Rate": str(tts.sample_rate),
+            "X-Sample-Rate": str(out_rate),
             "Cache-Control": "no-store",
         },
     )
@@ -281,7 +285,29 @@ async def voice_stream(websocket: WebSocket) -> None:
         speech_rate=settings.voice_first.speech_rate,
         barge_in_enabled=settings.voice_first.barge_in_enabled,
     )
-    pipeline = create_pipeline(session)
+    pipeline = await asyncio.to_thread(create_pipeline, session)
+    tts_task: asyncio.Task[None] | None = None
+    max_ws_audio_chunk_bytes = 262144
+
+    async def _cancel_tts_task() -> None:
+        nonlocal tts_task
+        if tts_task is not None and not tts_task.done():
+            pipeline.tts.cancel()
+            tts_task.cancel()
+            try:
+                await tts_task
+            except asyncio.CancelledError:
+                pass
+        tts_task = None
+
+    async def _stream_tts_response(text: str) -> None:
+        async for item in pipeline.generate_response(text):
+            if websocket.client_state != WebSocketState.CONNECTED:
+                break
+            if isinstance(item, bytes):
+                await websocket.send_bytes(item)
+            else:
+                await websocket.send_json(item.to_dict())
 
     try:
         # Send greeting
@@ -310,8 +336,17 @@ async def voice_stream(websocket: WebSocket) -> None:
 
             # Binary audio data
             if "bytes" in message and message["bytes"]:
-                events = await pipeline.process_audio_chunk(message["bytes"])
+                raw_chunk = message["bytes"]
+                if len(raw_chunk) > max_ws_audio_chunk_bytes:
+                    if websocket.client_state == WebSocketState.CONNECTED:
+                        await websocket.send_json(
+                            {"type": "error", "error": "Audio chunk exceeds 256 KB limit."}
+                        )
+                    continue
+                events = await pipeline.process_audio_chunk(raw_chunk)
                 for event in events:
+                    if event.type == "response_end" and event.data == "barge_in":
+                        await _cancel_tts_task()
                     if websocket.client_state == WebSocketState.CONNECTED:
                         await websocket.send_json(event.to_dict())
 
@@ -336,22 +371,22 @@ async def voice_stream(websocket: WebSocket) -> None:
                     )
 
                 elif msg_type == "audio_end":
+                    prev_count = len(session.transcripts)
                     events = await pipeline.handle_audio_end()
+                    saw_error = False
                     for event in events:
+                        if event.type == "error":
+                            saw_error = True
                         if websocket.client_state == WebSocketState.CONNECTED:
                             await websocket.send_json(event.to_dict())
 
-                    # Generate response based on transcripts
-                    if session.transcripts:
+                    if len(session.transcripts) > prev_count:
+                        await _cancel_tts_task()
                         last_text = session.transcripts[-1]
                         response = _generate_clinical_response(last_text, session)
-                        async for item in pipeline.generate_response(response):
-                            if websocket.client_state != WebSocketState.CONNECTED:
-                                break
-                            if isinstance(item, bytes):
-                                await websocket.send_bytes(item)
-                            else:
-                                await websocket.send_json(item.to_dict())
+                        tts_task = asyncio.create_task(_stream_tts_response(response))
+                    elif not saw_error and websocket.client_state == WebSocketState.CONNECTED:
+                        await websocket.send_json({"type": "response_end"})
 
                 elif msg_type == "image_with_transcript":
                     session.image_captured = True
@@ -442,6 +477,7 @@ async def voice_stream(websocket: WebSocket) -> None:
                 }
             )
     finally:
+        await _cancel_tts_task()
         session.complete()
         pipeline.reset()
         logger.info(

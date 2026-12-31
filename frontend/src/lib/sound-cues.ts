@@ -4,11 +4,15 @@ export type SoundCue = "step" | "complete" | "attention";
 
 const STORAGE_KEY = "optiscan-sound-cues";
 const listeners = new Set<() => void>();
+let memoryEnabled: boolean | null = null;
 
 export function subscribeSoundCues(cb: () => void): () => void {
   listeners.add(cb);
   const onStorage = (e: StorageEvent) => {
-    if (e.key === STORAGE_KEY || e.key === null) cb();
+    if (e.key === STORAGE_KEY || e.key === null) {
+      memoryEnabled = null;
+      cb();
+    }
   };
   if (typeof window !== "undefined") {
     window.addEventListener("storage", onStorage);
@@ -22,6 +26,7 @@ export function subscribeSoundCues(cb: () => void): () => void {
 }
 
 export function isSoundCuesEnabled(): boolean {
+  if (memoryEnabled !== null) return memoryEnabled;
   if (typeof window === "undefined") return false;
   try {
     return window.localStorage.getItem(STORAGE_KEY) === "1";
@@ -34,7 +39,9 @@ export function setSoundCuesEnabled(enabled: boolean): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(STORAGE_KEY, enabled ? "1" : "0");
+    memoryEnabled = null;
   } catch {
+    memoryEnabled = enabled;
   }
   listeners.forEach((cb) => cb());
 }
@@ -43,10 +50,14 @@ let audioCtx: AudioContext | null = null;
 
 function getCtx(): AudioContext | null {
   if (typeof window === "undefined") return null;
-  if (!audioCtx) {
+  if (!audioCtx || audioCtx.state === "closed") {
     const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!Ctor) return null;
-    audioCtx = new Ctor();
+    try {
+      audioCtx = new Ctor();
+    } catch {
+      return null;
+    }
   }
   return audioCtx;
 }

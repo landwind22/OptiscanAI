@@ -173,15 +173,15 @@ async def lifespan(app: FastAPI):
         from backend.app.core.voice_pipeline import shutdown_voice_pipeline
 
         shutdown_voice_pipeline()
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning(f"Voice pipeline shutdown failed (non-fatal): {e}")
 
     try:
         from backend.app.offline_rag import OfflineRAGPipeline
 
-        OfflineRAGPipeline.shutdown_if_loaded()
-    except Exception:
-        pass
+        OfflineRAGPipeline.reset_instance()
+    except Exception as e:
+        logger.warning(f"Offline RAG shutdown failed (non-fatal): {e}")
 
     if settings.telemetry.enabled:
         try:

@@ -45,6 +45,7 @@ const TONE_STYLES: Record<ToastTone, { box: string; iconBg: string; path: string
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
+  const itemsRef = useRef<ToastItem[]>([]);
   const timersRef = useRef<Map<string, number>>(new Map());
 
   const dismiss = useCallback((id: string) => {
@@ -53,23 +54,26 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       window.clearTimeout(timer);
       timersRef.current.delete(id);
     }
-    setItems((prev) => prev.filter((item) => item.id !== id));
+    const next = itemsRef.current.filter((item) => item.id !== id);
+    itemsRef.current = next;
+    setItems(next);
   }, []);
 
   const notify = useCallback(
     (tone: ToastTone, title: string, message?: string) => {
       const id = crypto.randomUUID();
-      setItems((prev) => {
-        const evicted = prev.length > 3 ? prev.slice(0, prev.length - 3) : [];
-        for (const item of evicted) {
-          const t = timersRef.current.get(item.id);
-          if (t !== undefined) {
-            window.clearTimeout(t);
-            timersRef.current.delete(item.id);
-          }
+      const prev = itemsRef.current;
+      const evicted = prev.length > 3 ? prev.slice(0, prev.length - 3) : [];
+      for (const item of evicted) {
+        const t = timersRef.current.get(item.id);
+        if (t !== undefined) {
+          window.clearTimeout(t);
+          timersRef.current.delete(item.id);
         }
-        return [...prev.slice(-3), { id, tone, title, message }];
-      });
+      }
+      const next = [...prev.slice(-3), { id, tone, title, message }];
+      itemsRef.current = next;
+      setItems(next);
       const timer = window.setTimeout(() => dismiss(id), tone === "error" ? 6500 : 4500);
       timersRef.current.set(id, timer);
     },

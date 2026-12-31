@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import numbers
 import os
 import threading
 import time
@@ -14,6 +15,7 @@ from typing import Any, Optional
 import numpy as np
 
 logger = logging.getLogger(__name__)
+_PARTIAL_WINDOW_SAMPLES = 6 * 16000
 
 WhisperCppModel: Any = None
 _pywhispercpp_available = False
@@ -180,8 +182,7 @@ class ASREngine:
         audio = np.concatenate(self._audio_buffer)
         if len(audio) / 16000 < 0.5:
             return None
-        # Window partial transcription to the most recent 6s to keep streaming O(1).
-        window = audio[-96000:] if audio.size > 96000 else audio
+        window = audio[-_PARTIAL_WINDOW_SAMPLES:] if audio.size > _PARTIAL_WINDOW_SAMPLES else audio
         return self._transcribe(window, is_partial=True, locale=locale)
 
     def transcribe_final(self, locale: Optional[str] = None) -> TranscriptionResult:
@@ -273,7 +274,11 @@ class ASREngine:
                 continue
             prob = getattr(seg, "probability", None)
             safe_prob = (
-                float(prob) if isinstance(prob, (int, float)) and math.isfinite(prob) else None
+                float(prob)
+                if isinstance(prob, numbers.Real)
+                and not isinstance(prob, bool)
+                and math.isfinite(prob)
+                else None
             )
             if safe_prob is not None:
                 probs.append(safe_prob)

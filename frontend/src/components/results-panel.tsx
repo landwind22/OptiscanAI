@@ -40,9 +40,12 @@ export function ResultsPanel() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const urlRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       abortRef.current?.abort();
       audioRef.current?.pause();
       audioRef.current = null;
@@ -84,23 +87,30 @@ export function ResultsPanel() {
     const summary = predictions.length
       ? `Screening found ${total_detected} condition${total_detected === 1 ? "" : "s"}. Top findings: ${topNames}. Referral priority: ${clinical.referral_priority}. Specialist confirmation required.`
       : `No retinal diseases detected above threshold. Referral priority: ${clinical.referral_priority}.`;
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     try {
       setSpeaking(true);
-      const ctrl = new AbortController();
-      abortRef.current = ctrl;
       const wavBlob = await synthesizeVoiceSpeech(summary, 1.0, "en-ug", ctrl.signal);
+      if (abortRef.current !== ctrl || ctrl.signal.aborted || !mountedRef.current) {
+        return;
+      }
       const url = URL.createObjectURL(wavBlob);
       urlRef.current = url;
       const audio = new Audio(url);
       audioRef.current = audio;
-      audio.onended = stopAudio;
+      audio.onended = () => {
+        if (audioRef.current === audio) stopAudio();
+      };
       audio.onerror = () => {
+        if (audioRef.current !== audio) return;
         stopAudio();
         notify("warning", "Audio playback failed", "Could not play synthesized speech.");
       };
       await audio.play();
     } catch (err) {
-      if ((err as Error).name !== "AbortError") {
+      if (abortRef.current !== ctrl) return;
+      if ((err as Error).name !== "AbortError" && mountedRef.current) {
         notify("warning", "Local TTS unavailable", (err as Error).message);
       }
       stopAudio();

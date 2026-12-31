@@ -13,7 +13,7 @@ const LANGUAGES = [
   { code: "sw", label: "Swahili" },
 ] as const;
 
-function WaveformCanvas({ waveformData, mode }: { waveformData: Float32Array; mode: VoiceMode }) {
+function WaveformCanvas({ mode }: { mode: VoiceMode }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rafRef = useRef<number>(0);
   const phaseRef = useRef(0);
@@ -52,6 +52,7 @@ function WaveformCanvas({ waveformData, mode }: { waveformData: Float32Array; mo
       const isActive = mode === "listening" || mode === "speaking";
       phaseRef.current += isActive ? 0.06 : 0.02;
 
+      const waveformData = useVoiceStore.getState().waveformData;
       ctx.beginPath();
       const points = waveformData.length || 128;
       const sliceWidth = w / points;
@@ -75,7 +76,7 @@ function WaveformCanvas({ waveformData, mode }: { waveformData: Float32Array; mo
 
     draw();
     return () => cancelAnimationFrame(rafRef.current);
-  }, [waveformData, mode]);
+  }, [mode]);
 
   return <canvas ref={canvasRef} className="w-full h-20 sm:h-24" aria-hidden="true" />;
 }
@@ -90,7 +91,6 @@ function VoiceChatPanel({ onOpenCamera }: { onOpenCamera: () => void }) {
 
   const {
     mode,
-    waveformData,
     messages,
     responseChunks,
     offlineQueue,
@@ -261,7 +261,7 @@ function VoiceChatPanel({ onOpenCamera }: { onOpenCamera: () => void }) {
 
         <div className="border-t-2 border-slate-200 bg-slate-50 p-4 flex flex-col items-center gap-3">
           <div className="w-full max-w-md">
-            <WaveformCanvas waveformData={waveformData} mode={mode} />
+            <WaveformCanvas mode={mode} />
           </div>
           <button
             type="button"

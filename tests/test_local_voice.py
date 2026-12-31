@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import struct
+import threading
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -231,11 +232,91 @@ def test_voice_synthesize_returns_503_when_tts_unavailable(monkeypatch) -> None:
     assert resp.status_code == 503
 
 
-def test_offline_rag_shutdown_if_loaded_closes_http_client() -> None:
+def test_voice_synthesize_returns_502_when_tts_produces_empty_pcm(monkeypatch) -> None:
+    monkeypatch.setattr(settings.voice_first, "enabled", True)
+    monkeypatch.setattr(settings, "auth_enabled", False)
+
+    import backend.app.core.voice_pipeline as vp
+
+    broken_tts = TTSEngine()
+    broken_tts._voice = object()
+    broken_tts._backend_name = "piper"
+    monkeypatch.setattr(broken_tts, "_synthesize_full", lambda text, cfg: (b"", 22050))
+    monkeypatch.setattr(vp, "get_voice_engines", lambda: (ASREngine(), broken_tts))
+
+    app = FastAPI()
+    app.include_router(voice.router)
+    client = TestClient(app)
+    resp = client.post("/api/v1/voice/synthesize", json={"text": "Broken synthesis."})
+    assert resp.status_code == 502
+
+
+def test_tts_fork_shares_http_client_and_closes_once(monkeypatch) -> None:
+    import backend.app.core.tts_engine as tts_mod
+
+    wav_bytes = pcm16_to_wav(np.zeros(200, dtype=np.int16).tobytes(), 24000)
+    fake_resp = MagicMock()
+    fake_resp.content = wav_bytes
+    fake_resp.raise_for_status.return_value = None
+    fake_client = MagicMock()
+    fake_client.is_closed = False
+    fake_client.post.return_value = fake_resp
+    monkeypatch.setattr(tts_mod.httpx, "Client", lambda **kw: fake_client)
+
+    parent = TTSEngine(gguf_url="http://127.0.0.1:18083/v1", engine="gguf_tts")
+    child = parent.fork_for_session()
+    pcm, sr = child._synthesize_gguf_server("Hello", TTSConfig())
+    assert len(pcm) == 400
+    assert sr == 24000
+    assert parent._http_client_ref[0] is fake_client
+    parent.close()
+    fake_client.close.assert_called_once()
+    assert child._http_client_ref[0] is None
+
+
+@pytest.mark.asyncio
+async def test_voice_pipeline_generate_response_emits_text_and_real_rate(monkeypatch) -> None:
+    tts = TTSEngine(gguf_url="http://127.0.0.1:18083/v1", engine="gguf_tts")
+    pcm = np.zeros(240, dtype=np.int16).tobytes()
+    monkeypatch.setattr(tts, "synthesize_pcm", lambda text, cfg=None: (pcm, 24000))
+    session = VoiceScreeningSession(session_id="s-gen", language="en-ug")
+    pipeline = VoicePipeline(vad=VADEngine(), asr=ASREngine(), tts=tts, session=session)
+
+    items = [item async for item in pipeline.generate_response("Refer urgently.")]
+    assert items[0].type == "response_start"
+    assert items[0].extra["sample_rate"] == 24000
+    assert items[1].type == "response_chunk"
+    assert items[1].data == "Refer urgently."
+    assert any(isinstance(i, bytes) for i in items)
+    assert items[-1].type == "response_end"
+
+
+@pytest.mark.asyncio
+async def test_voice_pipeline_throttles_partial_transcription(monkeypatch) -> None:
+    calls = 0
+    asr = ASREngine(backend="whisper_cpp")
+
+    def fake_partial(locale=None):
+        nonlocal calls
+        calls += 1
+        return TranscriptionResult(text="blurry", language=locale or "en", backend="whisper_cpp")
+
+    monkeypatch.setattr(asr, "transcribe_partial", fake_partial)
+    session = VoiceScreeningSession(session_id="s-thr", language="en-ug")
+    pipeline = VoicePipeline(vad=VADEngine(), asr=asr, tts=TTSEngine(), session=session)
+    chunk = np.zeros(1600, dtype=np.int16).tobytes()
+
+    await pipeline.process_audio_chunk(chunk)
+    await pipeline.process_audio_chunk(chunk)
+    await pipeline.process_audio_chunk(chunk)
+    assert calls == 1
+
+
+def test_offline_rag_reset_instance_closes_http_client() -> None:
     prev = OfflineRAGPipeline._instance
     fake_client = MagicMock()
     fake_pipeline = OfflineRAGPipeline.__new__(OfflineRAGPipeline)
-    fake_pipeline._http_client_lock = __import__("threading").Lock()
+    fake_pipeline._http_client_lock = threading.Lock()
     fake_pipeline._http_client = fake_client
     fake_pipeline._index = None
     fake_pipeline._embeddings = None
@@ -244,7 +325,7 @@ def test_offline_rag_shutdown_if_loaded_closes_http_client() -> None:
     fake_pipeline._loaded = True
     try:
         OfflineRAGPipeline._instance = fake_pipeline
-        OfflineRAGPipeline.shutdown_if_loaded()
+        OfflineRAGPipeline.reset_instance()
         fake_client.close.assert_called_once()
         assert OfflineRAGPipeline._instance is None
     finally:
@@ -271,8 +352,11 @@ def test_voice_http_endpoints(monkeypatch) -> None:
     fake_tts = TTSEngine()
     monkeypatch.setattr(
         fake_tts,
-        "synthesize_wav_bytes",
-        lambda text, cfg=None: pcm16_to_wav(np.zeros(500, dtype=np.int16).tobytes(), 22050),
+        "synthesize_wav_strict",
+        lambda text, cfg=None: (
+            pcm16_to_wav(np.zeros(500, dtype=np.int16).tobytes(), 22050),
+            22050,
+        ),
     )
     fake_tts._backend_name = "piper"
     fake_tts._voice = object()
@@ -325,8 +409,10 @@ def test_dockerfiles_install_voice_models_and_k8s_defines_llama_services() -> No
     for df in ("deploy/Dockerfile", "deploy/Dockerfile.cpu", "deploy/Dockerfile.hf"):
         text = (root / df).read_text(encoding="utf-8")
         assert '".[voice]"' in text, f"{df} missing .[voice] install"
+        assert "cmake" in text, f"{df} missing cmake in builder stage"
         assert "espeak-ng" in text, f"{df} missing espeak-ng package"
         assert "/opt/voice-models/" in text, f"{df} missing /opt/voice-models/ path"
+        assert "sha256sum" in text, f"{df} missing SHA-256 verification"
         assert "ggml-tiny-q5_1.bin" in text, f"{df} missing whisper.cpp GGML model"
         assert "en_US-lessac-medium.onnx" in text, f"{df} missing Piper ONNX voice"
         assert "VOICE_FIRST__ASR_BACKEND=whisper_cpp" in text, f"{df} missing ASR backend env"

@@ -228,7 +228,7 @@ class VoiceFirstSettings(BaseModel):
     asr_model_path: str = "models/voice/ggml-tiny-q5_1.bin"
     tts_engine: Literal["piper", "gguf_tts", "auto"] = "piper"
     tts_model_path: str = "models/voice/en_US-lessac-medium.onnx"
-    tts_gguf_url: str = ""  # optional local llama-server base URL (with or without /v1)
+    tts_gguf_url: str = ""
     vad_sensitivity: float = 0.6
     barge_in_enabled: bool = True
     speech_rate: float = 1.0

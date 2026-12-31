@@ -84,33 +84,6 @@ services:
       start_period: 20s
     restart: unless-stopped
 
-  llama-tts:
-    image: ghcr.io/ggml-org/llama.cpp:server
-    container_name: retinal-llama-tts
-    profiles: [local-voice]
-    command:
-      - -m
-      - /models/${VOICE_FIRST__TTS_GGUF_FILE:-OuteTTS-0.3-500M-Q4_K_M.gguf}
-      - --host
-      - 0.0.0.0
-      - --port
-      - "18083"
-      - -c
-      - "2048"
-      - -np
-      - "1"
-    ports:
-      - "127.0.0.1:18083:18083"
-    volumes:
-      - ${LOCAL_GGUF_DIR:-../models/gguf}:/models:ro
-    healthcheck:
-      test: ["CMD", "curl", "-sf", "http://127.0.0.1:18083/health"]
-      interval: 15s
-      timeout: 5s
-      retries: 10
-      start_period: 25s
-    restart: unless-stopped
-
   api:
     image: landwind/optiscan-ai:latest
     build:

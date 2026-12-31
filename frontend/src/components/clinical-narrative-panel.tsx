@@ -12,56 +12,10 @@ import {
 import { useAppStore } from "@/stores/app-store";
 import { useToast } from "@/components/ui/toast-provider";
 import { playCue } from "@/lib/sound-cues";
+import { encodeWav16k } from "@/lib/audio-pcm";
 
 interface ClinicalNarrativePanelProps {
   onNarrativeReady?: (report: AgenticScreenResponse) => void;
-}
-
-function encodeWav16k(chunks: Float32Array[], srcRate: number): Blob {
-  const totalLen = chunks.reduce((acc, c) => acc + c.length, 0);
-  const merged = new Float32Array(totalLen);
-  let offset = 0;
-  for (const c of chunks) {
-    merged.set(c, offset);
-    offset += c.length;
-  }
-  const targetRate = 16000;
-  let samples = merged;
-  if (srcRate !== targetRate && merged.length > 0) {
-    const ratio = srcRate / targetRate;
-    const outLen = Math.max(1, Math.round(merged.length / ratio));
-    const resampled = new Float32Array(outLen);
-    for (let i = 0; i < outLen; i++) {
-      const idx = i * ratio;
-      const i0 = Math.floor(idx);
-      const i1 = Math.min(i0 + 1, merged.length - 1);
-      resampled[i] = merged[i0] * (1 - (idx - i0)) + merged[i1] * (idx - i0);
-    }
-    samples = resampled;
-  }
-  const buf = new ArrayBuffer(44 + samples.length * 2);
-  const view = new DataView(buf);
-  const writeStr = (pos: number, str: string) => {
-    for (let i = 0; i < str.length; i++) view.setUint8(pos + i, str.charCodeAt(i));
-  };
-  writeStr(0, "RIFF");
-  view.setUint32(4, 36 + samples.length * 2, true);
-  writeStr(8, "WAVE");
-  writeStr(12, "fmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, targetRate, true);
-  view.setUint32(28, targetRate * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  writeStr(36, "data");
-  view.setUint32(40, samples.length * 2, true);
-  for (let i = 0; i < samples.length; i++) {
-    const s = Math.max(-1, Math.min(1, samples[i]));
-    view.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-  }
-  return new Blob([buf], { type: "audio/wav" });
 }
 
 export function ClinicalNarrativePanel({ onNarrativeReady }: ClinicalNarrativePanelProps) {
@@ -199,17 +153,21 @@ export function ClinicalNarrativePanel({ onNarrativeReady }: ClinicalNarrativePa
   const stopAndTranscribeDictation = async () => {
     clearTimeout(recTimerRef.current);
     recTimerRef.current = undefined;
-    if (!recCtxRef.current && !recStreamRef.current) return;
-    recProcRef.current?.disconnect();
+    const proc = recProcRef.current;
+    const stream = recStreamRef.current;
+    const ctx = recCtxRef.current;
+    if (!ctx && !stream) return;
     recProcRef.current = null;
-    const srcRate = recCtxRef.current?.sampleRate ?? 16000;
-    recStreamRef.current?.getTracks().forEach((t) => t.stop());
     recStreamRef.current = null;
-    await recCtxRef.current?.close().catch(() => {});
     recCtxRef.current = null;
-    if (mountedRef.current) setIsRecording(false);
-    const wavBlob = encodeWav16k(recChunksRef.current, srcRate);
+    const chunks = recChunksRef.current;
     recChunksRef.current = [];
+    const srcRate = ctx?.sampleRate ?? 16000;
+    proc?.disconnect();
+    stream?.getTracks().forEach((t) => t.stop());
+    if (mountedRef.current) setIsRecording(false);
+    await ctx?.close().catch(() => {});
+    const wavBlob = encodeWav16k(chunks, srcRate);
     if (!mountedRef.current) return;
     try {
       setIsTranscribing(true);
@@ -248,6 +206,9 @@ export function ClinicalNarrativePanel({ onNarrativeReady }: ClinicalNarrativePa
         return;
       }
       ctx = new AudioContext();
+      if (ctx.state === "suspended") {
+        await ctx.resume();
+      }
       const src = ctx.createMediaStreamSource(stream);
       const proc = ctx.createScriptProcessor(4096, 1, 1);
       recChunksRef.current = [];
@@ -264,11 +225,22 @@ export function ClinicalNarrativePanel({ onNarrativeReady }: ClinicalNarrativePa
         notify("info", "Dictation capped at 30 seconds", "Transcribing captured audio.");
         void stopAndTranscribeDictation();
       }, 30_000);
-    } catch {
+    } catch (err) {
       stream?.getTracks().forEach((t) => t.stop());
       ctx?.close().catch(() => {});
       if (mountedRef.current) {
-        notify("error", "Microphone unavailable", "Grant microphone permission to dictate patient history.");
+        const isDenied =
+          err instanceof DOMException &&
+          (err.name === "NotAllowedError" || err.name === "PermissionDeniedError");
+        notify(
+          "error",
+          isDenied ? "Microphone permission denied" : "Microphone unavailable",
+          isDenied
+            ? "Grant microphone permission to dictate patient history."
+            : err instanceof Error && err.message
+              ? err.message
+              : "Could not initialize audio capture.",
+        );
       }
     } finally {
       recStartingRef.current = false;
@@ -281,23 +253,30 @@ export function ClinicalNarrativePanel({ onNarrativeReady }: ClinicalNarrativePa
       stopAudio();
       return;
     }
+    const ctrl = new AbortController();
+    audioAbortRef.current = ctrl;
     try {
       setIsSpeaking(true);
-      const ctrl = new AbortController();
-      audioAbortRef.current = ctrl;
       const wavBlob = await synthesizeVoiceSpeech(rep.clinical_narrative.slice(0, 1100), 1.0, "en-ug", ctrl.signal);
+      if (audioAbortRef.current !== ctrl || ctrl.signal.aborted || !mountedRef.current) {
+        return;
+      }
       const url = URL.createObjectURL(wavBlob);
       audioUrlRef.current = url;
       const audio = new Audio(url);
       audioRef.current = audio;
-      audio.onended = stopAudio;
+      audio.onended = () => {
+        if (audioRef.current === audio) stopAudio();
+      };
       audio.onerror = () => {
+        if (audioRef.current !== audio) return;
         stopAudio();
         notify("warning", "Audio playback failed", "Could not play synthesized speech.");
       };
       await audio.play();
     } catch (err) {
-      if ((err as Error).name !== "AbortError") {
+      if (audioAbortRef.current !== ctrl) return;
+      if ((err as Error).name !== "AbortError" && mountedRef.current) {
         notify("warning", "Local TTS unavailable", (err as Error).message);
       }
       stopAudio();

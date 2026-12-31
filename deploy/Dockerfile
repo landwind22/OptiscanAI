@@ -24,7 +24,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && add-apt-repository -y ppa:deadsnakes/ppa \
     && apt-get update && apt-get install -y --no-install-recommends \
     python3.11 python3.11-venv python3.11-dev \
-    build-essential git curl ca-certificates \
+    build-essential cmake git curl ca-certificates \
     libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 
@@ -144,13 +144,18 @@ COPY models/triage/triage_model.json ./models/triage/triage_model.json
 ARG WHISPER_GGML_URL=https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin
 ARG PIPER_VOICE_URL=https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx
 ARG PIPER_CONFIG_URL=https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json
+ARG WHISPER_GGML_SHA256=818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7
+ARG PIPER_VOICE_SHA256=5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f
+ARG PIPER_CONFIG_SHA256=efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0
 RUN mkdir -p /opt/voice-models \
     && curl -fsSL --retry 3 -o /opt/voice-models/ggml-tiny-q5_1.bin "${WHISPER_GGML_URL}" \
     && curl -fsSL --retry 3 -o /opt/voice-models/en_US-lessac-medium.onnx "${PIPER_VOICE_URL}" \
     && curl -fsSL --retry 3 -o /opt/voice-models/en_US-lessac-medium.onnx.json "${PIPER_CONFIG_URL}" \
-    && test "$(stat -c%s /opt/voice-models/ggml-tiny-q5_1.bin)" -gt 20000000 \
-    && test "$(stat -c%s /opt/voice-models/en_US-lessac-medium.onnx)" -gt 30000000 \
-    && test "$(stat -c%s /opt/voice-models/en_US-lessac-medium.onnx.json)" -gt 1000 \
+    && printf '%s  %s\n%s  %s\n%s  %s\n' \
+        "${WHISPER_GGML_SHA256}" "/opt/voice-models/ggml-tiny-q5_1.bin" \
+        "${PIPER_VOICE_SHA256}" "/opt/voice-models/en_US-lessac-medium.onnx" \
+        "${PIPER_CONFIG_SHA256}" "/opt/voice-models/en_US-lessac-medium.onnx.json" \
+        | sha256sum -c - \
     && chmod -R a+rX /opt/voice-models
 
 # Non-root user + directories in single layer (postgres user is created by apt)

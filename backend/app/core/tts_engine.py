@@ -20,16 +20,16 @@ PiperVoice: Any = None
 _SynthesisConfig: Any = None
 _piper_available = False
 try:
-    from piper_tts import PiperVoice  # type: ignore[import-not-found]
-    from piper_tts import SynthesisConfig as _SynthesisConfig  # type: ignore[import-not-found]
+    from piper_tts import PiperVoice
+    from piper_tts import SynthesisConfig as _SynthesisConfig
 
     _piper_available = True
 except ImportError:
     try:
-        from piper import PiperVoice  # type: ignore[import-not-found]
+        from piper import PiperVoice
 
         try:
-            from piper import SynthesisConfig as _SynthesisConfig  # type: ignore[import-not-found]
+            from piper import SynthesisConfig as _SynthesisConfig
         except ImportError:
             pass
         _piper_available = True
@@ -47,6 +47,7 @@ class TTSConfig:
     audio_format: str = "pcm16"
     chunk_size_samples: int = 4096
     locale: str = "en"
+    voice_id: str = "default"
 
 
 def pcm16_to_wav(pcm_bytes: bytes, sample_rate: int) -> bytes:
@@ -103,13 +104,13 @@ class TTSEngine:
         self._preferred_engine = (engine or "piper").lower()
         self._voice: Any = None
         self._voice_lock = threading.Lock()
-        self._http_client: Optional[httpx.Client] = None
+        self._http_client_ref: list[Optional[httpx.Client]] = [None]
         self._backend_name = "stub"
         self._is_speaking = False
         self._cancelled = False
 
     def fork_for_session(self) -> "TTSEngine":
-        """Create a per-session TTS engine sharing the loaded voice handle and lock."""
+        """Create a per-session TTS engine sharing the loaded voice handle, client, and lock."""
         clone = TTSEngine(
             model_path=self._model_path,
             config_path=self._config_path,
@@ -119,6 +120,7 @@ class TTSEngine:
         )
         clone._voice = self._voice
         clone._voice_lock = self._voice_lock
+        clone._http_client_ref = self._http_client_ref
         clone._backend_name = self._backend_name
         return clone
 
@@ -154,33 +156,60 @@ class TTSEngine:
             self._backend_name = "gguf_tts"
             logger.info("Configured local GGUF TTS endpoint: %s", self._gguf_url)
 
-    async def synthesize_stream(
-        self, text: str, config: Optional[TTSConfig] = None
-    ) -> AsyncIterator[bytes]:
+    def synthesize_pcm(self, text: str, config: Optional[TTSConfig] = None) -> tuple[bytes, int]:
         cfg = config or TTSConfig(sample_rate=self._sample_rate)
+        return self._synthesize_full(text, cfg)
+
+    def synthesize_wav_strict(
+        self, text: str, config: Optional[TTSConfig] = None
+    ) -> tuple[bytes, int]:
+        cfg = config or TTSConfig(sample_rate=self._sample_rate)
+        pcm, out_rate = self._synthesize_full(text, cfg)
+        if not pcm:
+            raise RuntimeError("Local TTS synthesis produced no audio.")
+        return pcm16_to_wav(pcm, out_rate), out_rate
+
+    async def stream_pcm(
+        self,
+        audio_data: bytes,
+        out_rate: int,
+        config: Optional[TTSConfig] = None,
+    ) -> AsyncIterator[bytes]:
+        cfg = config or TTSConfig(sample_rate=out_rate or self._sample_rate)
         self._is_speaking = True
         self._cancelled = False
-
         try:
-            audio_data, out_rate = await asyncio.to_thread(self._synthesize_full, text, cfg)
-            if not audio_data:
-                for chunk in self._generate_stub_audio(text, cfg):
-                    if self._cancelled:
-                        break
-                    yield chunk
-                    await asyncio.sleep(0.01)
-                return
-
             chunk_size = cfg.chunk_size_samples * 2
             offset = 0
+            rate = out_rate or self._sample_rate
             while offset < len(audio_data) and not self._cancelled:
                 end = min(offset + chunk_size, len(audio_data))
                 chunk_len = end - offset
                 yield audio_data[offset:end]
                 offset = end
-                await asyncio.sleep(chunk_len / (out_rate * 2))
+                await asyncio.sleep(chunk_len / (rate * 2))
         finally:
             self._is_speaking = False
+
+    async def synthesize_stream(
+        self, text: str, config: Optional[TTSConfig] = None
+    ) -> AsyncIterator[bytes]:
+        cfg = config or TTSConfig(sample_rate=self._sample_rate)
+        audio_data, out_rate = await asyncio.to_thread(self._synthesize_full, text, cfg)
+        if not audio_data:
+            self._is_speaking = True
+            self._cancelled = False
+            try:
+                for chunk in self._generate_stub_audio(text, cfg):
+                    if self._cancelled:
+                        break
+                    yield chunk
+                    await asyncio.sleep(0.01)
+            finally:
+                self._is_speaking = False
+            return
+        async for chunk in self.stream_pcm(audio_data, out_rate, cfg):
+            yield chunk
 
     def synthesize_wav_bytes(self, text: str, config: Optional[TTSConfig] = None) -> bytes:
         cfg = config or TTSConfig(sample_rate=self._sample_rate)
@@ -211,10 +240,7 @@ class TTSEngine:
             with self._voice_lock:
                 if hasattr(self._voice, "synthesize"):
                     if _SynthesisConfig is not None:
-                        syn_cfg = _SynthesisConfig(
-                            length_scale=length_scale,
-                            sentence_silence=0.25,
-                        )
+                        syn_cfg = _SynthesisConfig(length_scale=length_scale)
                         chunks = list(self._voice.synthesize(text, syn_config=syn_cfg))
                     else:
                         chunks = list(self._voice.synthesize(text))
@@ -246,12 +272,15 @@ class TTSEngine:
         url = _normalize_speech_url(self._gguf_url)
         try:
             with self._voice_lock:
-                if self._http_client is None or self._http_client.is_closed:
-                    self._http_client = httpx.Client(timeout=30.0)
-                client = self._http_client
+                client = self._http_client_ref[0]
+                if client is None or client.is_closed:
+                    client = httpx.Client(timeout=30.0)
+                    self._http_client_ref[0] = client
             resp = client.post(
                 url,
                 json={
+                    "model": "tts-1",
+                    "voice": cfg.voice_id,
                     "input": text,
                     "speed": max(0.5, min(2.0, float(cfg.speech_rate))),
                     "response_format": "wav",
@@ -297,12 +326,13 @@ class TTSEngine:
 
     def close(self) -> None:
         with self._voice_lock:
-            if self._http_client is not None:
+            client = self._http_client_ref[0]
+            if client is not None:
                 try:
-                    self._http_client.close()
-                except Exception:
-                    pass
-                self._http_client = None
+                    client.close()
+                except Exception as exc:
+                    logger.debug("TTS HTTP client close error: %s", exc)
+                self._http_client_ref[0] = None
 
     @property
     def is_speaking(self) -> bool:
