@@ -168,7 +168,7 @@ Two images are published to Docker Hub under `landwind/optiscan-ai`:
 
 | Tag | Base Image | Size | PyTorch | Model Weights | Use Case |
 |-----|-----------|------|---------|---------------|----------|
-| `cpu` | `python:3.11-slim-bookworm` | **2.4 GB** | CPU-only (`whl/cpu`) | Baked in (137 MB) | Crane Cloud (RENU), any CPU host |
+| `cpu` | `python:3.12-slim-bookworm` | **2.4 GB** | CPU-only (`whl/cpu`) | Baked in (137 MB) | Crane Cloud (RENU), any CPU host |
 | `latest` | `nvidia/cuda:12.4.1-cudnn-runtime` | **10.1 GB** | CUDA 12.4 (`cu124`) | Baked in (137 MB) | GPU servers, Crane Cloud (AHUMAIN) |
 
 Both images are **full-stack**: nginx (port 8080) + FastAPI backend (8081) + Next.js frontend (3000), orchestrated by supervisord.

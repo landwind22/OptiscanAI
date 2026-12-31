@@ -51,7 +51,7 @@ jobs:
       LOG_FORMAT: text
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Generate ephemeral CI credentials
         # `openssl rand` produces fresh per-run secrets. `::add-mask::` registers
@@ -84,10 +84,9 @@ jobs:
             postgres:16-alpine
 
       - name: Install uv (pinned for reproducible CI)
-        uses: astral-sh/setup-uv@v3
+        uses: astral-sh/setup-uv@v10.4.2
         with:
-          # Pinned to the 0.5 line — bumping is intentional, not implicit.
-          version: "0.5.18"
+          version: "0.14.0"
           enable-cache: true
           # uv.lock is .gitignored in this repo, so hash pyproject.toml only.
           cache-dependency-glob: pyproject.toml

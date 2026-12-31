@@ -3,98 +3,93 @@ name = "optiscan-ai"
 version = "2.0.0"
 description = "Multi-label retinal disease classification with MLOps pipeline"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { text = "CC-BY-4.0" }
 
 dependencies = [
     # Core ML
-    "torch>=2.0.0",
-    "torchvision>=0.15.0",
-    "timm>=0.9.0",
-    "torchmetrics>=1.0.0",
+    "torch>=2.6.0",
+    "torchvision>=0.21.0",
+    "timm>=1.0.0",
+    "torchmetrics>=1.9.0",
 
     # Data
-    "numpy>=1.24.0,<3.0",
-    "pandas>=2.0.0",
-    "pillow>=9.5.0",
-    "opencv-python-headless>=4.8.0",
-    "scikit-learn>=1.3.0",
-    "scikit-image>=0.21.0",
-    "albumentations>=1.3.0",
+    "numpy>=2.0.0,<3.0",
+    "pandas>=2.2.0,<4.0",
+    "pillow>=13.0.0",
+    "opencv-python-headless>=5.0.0",
+    "scikit-learn>=1.8.0",
+    "scikit-image>=0.25.0",
+    "albumentations>=2.0.0",
 
     # Visualization
-    "matplotlib>=3.7.0",
-    "seaborn>=0.12.0",
-    "plotly>=5.14.0",
+    "matplotlib>=3.10.0",
+    "seaborn>=0.13.0",
+    "plotly>=5.14.0,<8.0",
 
     # Graph Neural Networks
-    "torch-geometric>=2.3.0",
-    "networkx>=3.1",
+    "torch-geometric>=2.7.0",
+    "networkx>=3.4",
 
     # API Backend
-    "fastapi>=0.115.0",
-    "uvicorn[standard]>=0.30.0",
-    "pydantic>=2.0.0",
-    "pydantic-settings>=2.0.0",
-    "python-multipart>=0.0.6",
-    "aiofiles>=23.0.0",
+    "fastapi>=0.135.0",
+    "uvicorn[standard]>=0.40.0",
+    "pydantic>=2.12.0",
+    "pydantic-settings>=2.12.0",
+    "python-multipart>=0.0.22",
+    "aiofiles>=25.0.0",
 
     # Subscription / billing platform
-    "sqlalchemy[asyncio]>=2.0.30",
-    "asyncpg>=0.29.0",
-    "alembic>=1.13.0",
-    "argon2-cffi>=23.1.0",
-    "pyjwt[crypto]>=2.8.0",
-    "email-validator>=2.1.0",
-    "stripe>=10.0.0",
-    "httpx>=0.27.0",
+    "sqlalchemy[asyncio]>=2.1.0",
+    "asyncpg>=0.31.0",
+    "alembic>=1.18.0",
+    "argon2-cffi>=25.1.0",
+    "pyjwt[crypto]>=2.12.0",
+    "email-validator>=2.3.0",
+    "stripe>=17.0.0",
+    "httpx>=0.28.0",
 
     # Config & Utilities
-    "pyyaml>=6.0",
-    "python-dotenv>=1.0.0",
-    "kagglehub>=0.3.0",
-    "tqdm>=4.65.0",
-    "rich>=13.0.0",
-    "click>=8.1.0",
-    "psutil>=5.9.0",
+    "pyyaml>=6.0.2",
+    "python-dotenv>=1.2.0",
+    "kagglehub>=1.0.0",
+    "tqdm>=4.67.0",
+    "rich>=14.0.0",
+    "click>=8.3.0",
+    "psutil>=7.0.0",
 
     # Agent graph runtime. src/agents/graph.py imports this at module scope, and
     # main.py catches the failure as "Agent startup failed (non-fatal)" — so
     # while it was undeclared the orchestrator silently never started in any
     # built image, and /api/v1/agents/screen was unreachable in production.
-    "langgraph>=1.0.0",
+    "langgraph>=1.3.0",
 
     # Explainability
-    "grad-cam>=1.5.2",
-    "captum>=0.6.0",
+    "grad-cam>=1.5.7",
+    "captum>=0.9.0",
     "lime>=0.2.0.1",
-    "shap>=0.43.0",
-    "eli5>=0.13.0",
+    "shap>=0.49.0",
+    "eli5>=0.16.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=7.4.0",
-    "pytest-asyncio>=0.21.0",
-    # Pin black exactly — its default style bumps yearly, so a floating range
-    # would silently reformat the tree on every install. CI workflows pin to
-    # the same version. Bumped 25.12.0 -> 26.3.1 to patch GHSA-3936-cmfr-pm3m
-    # (arbitrary file write via cache filename). black 26.x requires
-    # pathspec>=1.0, which is incompatible with flwr's pathspec<0.13, so the
-    # dev group/extra is declared mutually exclusive with the `federated`
-    # extra under [tool.uv].conflicts — uv resolves them in separate forks;
-    # they cannot be installed in the same environment.
-    "black==26.5.1",
-    "ruff>=0.4.0",
-    "mypy>=1.5.0",
-    "ipykernel>=6.25.0",
+    "pytest>=9.0.0",
+    "pytest-asyncio>=1.3.0",
+    # Pin black to match CI (calendar-year style stability; 26.12.0 drops
+    # Python 3.10 and sits past the 26.10.1 fix for Black GitHub Action
+    # advisory CVE-2026-114134).
+    "black==26.12.0",
+    "ruff>=0.15.0",
+    "mypy>=2.0.0",
+    "ipykernel>=7.0.0",
 ]
 deploy = []  # All runtime deps are in core dependencies (uvicorn, torch, etc.)
 wandb = [
     "wandb>=0.17.0",
 ]
 hpo = [
-    "optuna>=3.6.0",
+    "optuna>=5.0.0",
 ]
 
 # Phase 1: Observability & MLOps
@@ -104,11 +99,11 @@ observability = [
     "opentelemetry-exporter-otlp>=1.24.0",
     "opentelemetry-instrumentation-fastapi>=0.45b0",
     "opentelemetry-instrumentation-logging>=0.45b0",
-    "mlflow>=2.22.0",
+    "mlflow>=2.22.0,<3.0",
 ]
 drift-detection = [
     "nannyml>=0.12.0",
-    "evidently>=0.6.0",
+    "evidently>=0.7.0",
 ]
 
 # Phase 2: Scalability & Security
@@ -122,14 +117,14 @@ iceberg = [
     "pyiceberg>=0.7.0",
 ]
 security = [
-    "cryptography>=42.0.0",
-    "tenacity>=8.2.0",
+    "cryptography>=46.0.0",
+    "tenacity>=9.1.0",
 ]
 
 # Phase 3: Edge Deployment
 edge = [
-    "onnxruntime>=1.17.0",
-    "onnx>=1.15.0",
+    "onnxruntime>=1.24.0",
+    "onnx>=1.20.0",
 ]
 coreml = [
     "coremltools>=7.0",
@@ -137,8 +132,8 @@ coreml = [
 
 # Phase 2: Voice-First
 voice = [
-    "pywhispercpp>=1.3.0",
-    "piper-tts>=1.3.0",
+    "pywhispercpp>=1.5.0",
+    "piper-tts>=1.9.0",
 ]
 
 # Phase 3: Uganda Ecosystem
@@ -146,12 +141,12 @@ uganda = [
     "aiohttp>=3.9.0",
     "reportlab>=4.0.0",
     "qrcode>=7.4.0",
-    "pydicom>=2.4.0",
+    "pydicom>=2.4.0,<3.0",
 ]
 
 # Phase 4: Federated Learning
 federated = [
-    "flwr>=1.8.0",
+    "flwr>=1.47.0",
     "opacus>=1.4.0",
 ]
 
@@ -160,21 +155,15 @@ full = [
     "optiscan-ai[observability,drift-detection,ray-serve,kafka,iceberg,security,edge]",
 ]
 
-[tool.uv]
-dev-dependencies = [
-    "pytest>=7.4.0",
-    "ruff>=0.4.0",
-    "black==26.5.1",
+[dependency-groups]
+dev = [
+    "pytest>=9.0.0",
+    "ruff>=0.15.0",
+    "black==26.12.0",
     "pytest-asyncio>=1.3.0",
 ]
-# black 26.x needs pathspec>=1.0 but flwr (federated extra) caps pathspec<0.13.
-# Declare the dev group/extra mutually exclusive with `federated` so uv resolves
-# them in separate forks instead of failing to lock. They can't co-install: CI
-# installs black via pip, and the federated runtime never needs black.
-conflicts = [
-    [{ group = "dev" }, { extra = "federated" }],
-    [{ extra = "dev" }, { extra = "federated" }],
-]
+
+[tool.uv]
 # Force a modern kaleido on Linux x86_64. uv's default resolution lands on
 # `kaleido==0.2.1.post1` which only ships an `armv7l` wheel and fails on
 # CI / typical dev hardware. 1.x has proper x86_64 wheels.
@@ -183,7 +172,7 @@ override-dependencies = [
 ]
 
 [tool.ruff]
-target-version = "py310"
+target-version = "py311"
 line-length = 100
 
 [tool.ruff.lint]
@@ -225,7 +214,7 @@ ignore = ["E501"]
 
 [tool.black]
 line-length = 100
-target-version = ["py310"]
+target-version = ["py311"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

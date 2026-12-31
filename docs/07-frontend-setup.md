@@ -5,7 +5,7 @@
 | Component | Version | Purpose |
 |---|---|---|
 | Next.js | 16.5.3 | React framework with App Router |
-| React | 19.2.4 | UI library |
+| React | 19.3.1 | UI library |
 | Bun | 1.3.x | Package manager + runtime |
 | Zustand | 5.x | Lightweight state management |
 | TanStack Query | 5.x | Server state + API caching |

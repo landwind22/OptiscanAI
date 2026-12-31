@@ -193,7 +193,7 @@ The gate runs identically across all deployment targets, but the device context 
 |-----------|----------------|--------------|-------|
 | GPU Docker | CUDA | GPU inference (~3ms) | Fastest learned gate inference |
 | CPU Docker | CPU | CPU inference (~8ms) | Adequate for clinical workloads |
-| HF Spaces | CPU (hardcoded) | CPU inference (~8ms) | `DEVICE=cpu` set in supervisord.conf; uses `python:3.11-slim-bookworm` base image with CPU-only PyTorch |
+| HF Spaces | CPU (hardcoded) | CPU inference (~8ms) | `DEVICE=cpu` set in supervisord.conf; uses `python:3.12-slim-bookworm` base image with CPU-only PyTorch |
 | Development | Auto-detect | GPU or CPU | Set `CUDA_VISIBLE_DEVICES=-1` to force CPU |
 
 ### Validation

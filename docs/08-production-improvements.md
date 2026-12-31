@@ -28,7 +28,7 @@ Critical deployment fixes for Hugging Face Spaces free-tier compatibility.
 | Issue | Root Cause | Fix |
 |-------|-----------|-----|
 | Supervisor crash on startup | `%(ENV_CUDA_VISIBLE_DEVICES)s` expansion fails — HF Spaces doesn't inject CUDA env vars | Hardcoded `CUDA_VISIBLE_DEVICES="-1"` and `DEVICE="cpu"` in `deploy/supervisord.conf` |
-| Docker build fails / GPU warnings | `nvidia/cuda:12.1.1` base image on `cpu-basic` hardware | Switched `deploy/Dockerfile.hf` to `python:3.11-slim-bookworm` |
+| Docker build fails / GPU warnings | `nvidia/cuda:12.1.1` base image on `cpu-basic` hardware | Switched `deploy/Dockerfile.hf` to `python:3.11-slim-bookworm` (now `python:3.12-slim-bookworm`) |
 | PyTorch install bloated (~2GB CUDA libs) | CUDA PyTorch index `whl/cu121` on CPU-only platform | Changed to CPU-only index `whl/cpu` (~200MB) |
 | HF push rejected | `short_description` > 60 chars in README YAML frontmatter | Shortened to < 60 chars |
 

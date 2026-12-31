@@ -37,27 +37,27 @@ jobs:
     if: ${{ !inputs.deploy_only }}
     runs-on: ubuntu-latest
     steps:
-      # lfs: true fetches LFS objects but actions/checkout@v4 on a shallow
+      # lfs: true fetches LFS objects but actions/checkout on a shallow
       # clone doesn't reliably smudge them into the working tree
       # (actions/checkout#270). The explicit `git lfs pull` below
       # force-replaces every LFS pointer with the real binary — pytest
       # triggers FastAPI's lifespan, which torch.load()s the .pth.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           lfs: false
       - name: Smudge LFS objects into working tree
         run: git lfs pull || true
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
-          python-version: '3.10'
+          python-version: '3.12'
 
       - name: Install dependencies
         run: |
           pip install --upgrade pip
-          # Pin black to match pyproject.toml (26.x needs pathspec>=1.0,
-          # kept out of the flwr fork via [tool.uv].conflicts).
-          pip install ruff "black==26.5.1"
+          # Pin black to match pyproject.toml (26.12.0 drops Python 3.10 and
+          # sits past the 26.10.1 fix for Black Action CVE-2026-114134).
+          pip install ruff "black==26.12.0"
           pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[dev]"
 
@@ -93,7 +93,7 @@ jobs:
             image: optiscan-ai
             tag: cpu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           lfs: false
 
@@ -112,7 +112,7 @@ jobs:
           fi
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Log in to Docker Hub
         uses: docker/login-action@v4
@@ -130,7 +130,7 @@ jobs:
             type=sha,prefix=${{ matrix.tag }}-,format=short
 
       - name: Build and push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ${{ matrix.dockerfile }}
@@ -151,7 +151,7 @@ jobs:
     steps:
       # The deploy job runs on its own runner, so it must check out the repo to
       # get .github/scripts/crane_deploy.py. lfs:false skips the big model blobs.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           lfs: false
 
