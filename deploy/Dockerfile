@@ -24,7 +24,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && add-apt-repository -y ppa:deadsnakes/ppa \
     && apt-get update && apt-get install -y --no-install-recommends \
     python3.11 python3.11-venv python3.11-dev \
-    build-essential git curl ca-certificates \
+    build-essential cmake git curl ca-certificates \
     libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 
@@ -47,10 +47,9 @@ RUN --mount=type=cache,target=/root/.cache/uv \
         --extra-index-url https://download.pytorch.org/whl/cu124 \
         --index-strategy unsafe-best-match
 
-# Install project deps (torch already satisfied, skips re-download)
 COPY pyproject.toml /app/pyproject.toml
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --python /opt/venv/bin/python . && \
+    uv pip install --python /opt/venv/bin/python ".[voice]" && \
     find /opt/venv -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null; \
     find /opt/venv -name "*.pyc" -delete 2>/dev/null; \
     find /opt/venv -type d -name "tests" -exec rm -rf {} + 2>/dev/null; \
@@ -104,7 +103,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get update && apt-get install -y --no-install-recommends \
     python3.11 \
     curl ca-certificates \
-    libglib2.0-0 libgomp1 \
+    libglib2.0-0 libgomp1 espeak-ng \
     nginx supervisor \
     postgresql-14 postgresql-client-14 \
     && apt-get purge -y software-properties-common \
@@ -141,6 +140,23 @@ COPY weights/fundus_gate.pth ./weights/fundus_gate.pth
 # Learned triage head: 3 KB of JSON weights (no pickle, no sklearn at serve
 # time). Replaces the external-LLM triage call; see docs/28 §0.5/§0.8.
 COPY models/triage/triage_model.json ./models/triage/triage_model.json
+
+ARG WHISPER_GGML_URL=https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin
+ARG PIPER_VOICE_URL=https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx
+ARG PIPER_CONFIG_URL=https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json
+ARG WHISPER_GGML_SHA256=818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7
+ARG PIPER_VOICE_SHA256=5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f
+ARG PIPER_CONFIG_SHA256=efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0
+RUN mkdir -p /opt/voice-models \
+    && curl -fsSL --retry 3 -o /opt/voice-models/ggml-tiny-q5_1.bin "${WHISPER_GGML_URL}" \
+    && curl -fsSL --retry 3 -o /opt/voice-models/en_US-lessac-medium.onnx "${PIPER_VOICE_URL}" \
+    && curl -fsSL --retry 3 -o /opt/voice-models/en_US-lessac-medium.onnx.json "${PIPER_CONFIG_URL}" \
+    && printf '%s  %s\n%s  %s\n%s  %s\n' \
+        "${WHISPER_GGML_SHA256}" "/opt/voice-models/ggml-tiny-q5_1.bin" \
+        "${PIPER_VOICE_SHA256}" "/opt/voice-models/en_US-lessac-medium.onnx" \
+        "${PIPER_CONFIG_SHA256}" "/opt/voice-models/en_US-lessac-medium.onnx.json" \
+        | sha256sum -c - \
+    && chmod -R a+rX /opt/voice-models
 
 # Non-root user + directories in single layer (postgres user is created by apt)
 RUN groupadd -r optiscan && useradd -r -g optiscan -d /app -s /sbin/nologin optiscan \
@@ -310,6 +326,12 @@ ENV MODEL_PATH=models/model_vignn_rank1.pth \
     LOCAL_LLM__EMBEDDING_URL=http://127.0.0.1:18082/v1 \
     LOCAL_LLM__EMBEDDING_MODEL=bge-m3-q8_0 \
     OFFLINE_RAG__ENABLED=false \
+    VOICE_FIRST__ENABLED=true \
+    VOICE_FIRST__ASR_BACKEND=whisper_cpp \
+    VOICE_FIRST__ASR_MODEL=ggml-tiny-q5_1 \
+    VOICE_FIRST__ASR_MODEL_PATH=/opt/voice-models/ggml-tiny-q5_1.bin \
+    VOICE_FIRST__TTS_ENGINE=piper \
+    VOICE_FIRST__TTS_MODEL_PATH=/opt/voice-models/en_US-lessac-medium.onnx \
     DATABASE__ENABLED=true \
     EMBEDDED_POSTGRES__ENABLED=true \
     DATABASE__URL="postgresql+asyncpg://optiscan:optiscan@127.0.0.1:5432/optiscan" \

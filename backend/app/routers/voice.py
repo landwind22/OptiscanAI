@@ -4,7 +4,7 @@ Implements the protocol defined by the frontend at
 frontend/src/hooks/useVoiceWebSocket.ts:
 
 Client sends:
-  - binary: audio chunks (WebM/Opus, 250ms intervals)
+  - binary: audio chunks (16 kHz mono PCM16 or WAV)
   - JSON: {type: "config", language: "..."}
   - JSON: {type: "audio_end"}
   - JSON: {type: "image_with_transcript", image: "data:...", transcript: "..."}
@@ -22,16 +22,27 @@ import asyncio
 import base64
 import json
 import logging
-import os
 from uuid import uuid4
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Response,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.websockets import WebSocketState
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from backend.app.core.auth import get_current_user
 from backend.app.core.config import settings
 from backend.app.core.security import decode_access_token
-from backend.app.core.uploads import validate_and_open_image
+from backend.app.core.uploads import read_upload_bounded, validate_and_open_image
 from backend.app.core.voice_screening_session import (
     SessionPhase,
     VoiceScreeningSession,
@@ -43,11 +54,98 @@ router = APIRouter(tags=["voice"])
 
 
 def _is_enabled() -> bool:
-    """Check if voice-first is enabled."""
-    vf = getattr(settings, "voice_first", None)
-    if vf is not None and vf.enabled:
-        return True
-    return os.getenv("VOICE_FIRST__ENABLED", "false").lower() in ("1", "true", "yes")
+    return bool(settings.voice_first.enabled)
+
+
+class SynthesizeRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=1200)
+    speech_rate: float = Field(default=1.0, ge=0.5, le=2.0)
+    language: str = Field(default="en-ug", max_length=16)
+
+
+@router.get("/api/v1/voice/status")
+async def voice_status():
+    from backend.app.core.voice_pipeline import get_voice_status
+
+    return get_voice_status()
+
+
+@router.post("/api/v1/voice/transcribe", dependencies=[Depends(get_current_user)])
+async def voice_transcribe(
+    file: UploadFile = File(...),
+    language: str = Form("en"),
+):
+    if not _is_enabled():
+        raise HTTPException(503, "Voice-first is disabled. Set VOICE_FIRST__ENABLED=true.")
+
+    raw = await read_upload_bounded(
+        file,
+        settings.max_upload_size,
+        allowed_prefixes=("audio/", "application/octet-stream"),
+        error_message="File must be audio (WAV or PCM16).",
+    )
+    from backend.app.core.voice_pipeline import (
+        decode_audio_bytes,
+        get_voice_engines,
+        normalize_locale,
+    )
+
+    try:
+        audio_f32, _ = decode_audio_bytes(raw)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    if audio_f32.size == 0:
+        raise HTTPException(400, "Empty or unreadable audio payload.")
+
+    asr, _ = await asyncio.to_thread(get_voice_engines)
+    result = await asyncio.to_thread(asr.transcribe_array, audio_f32, normalize_locale(language))
+    if not result.available:
+        raise HTTPException(503, "Local ASR model is not loaded.")
+    if result.error:
+        raise HTTPException(500, f"Local ASR failed: {result.error}")
+
+    return {
+        "text": result.text,
+        "language": result.language,
+        "confidence": round(float(result.confidence), 4),
+        "duration_ms": round(float(result.duration_ms), 2),
+        "backend": result.backend,
+        "available": result.available,
+    }
+
+
+@router.post("/api/v1/voice/synthesize", dependencies=[Depends(get_current_user)])
+async def voice_synthesize(payload: SynthesizeRequest):
+    if not _is_enabled():
+        raise HTTPException(503, "Voice-first is disabled. Set VOICE_FIRST__ENABLED=true.")
+
+    from backend.app.core.tts_engine import TTSConfig
+    from backend.app.core.voice_pipeline import get_voice_engines, normalize_locale
+
+    _, tts = await asyncio.to_thread(get_voice_engines)
+    if not tts.is_available:
+        raise HTTPException(503, "Local TTS model is not loaded.")
+    cfg = TTSConfig(
+        language=payload.language,
+        speech_rate=payload.speech_rate,
+        sample_rate=tts.sample_rate,
+        locale=normalize_locale(payload.language),
+    )
+    try:
+        wav_bytes, out_rate = await asyncio.to_thread(tts.synthesize_wav_strict, payload.text, cfg)
+    except RuntimeError as exc:
+        logger.error("Local TTS synthesis failed: %s", exc)
+        raise HTTPException(502, "Local TTS synthesis failed.") from exc
+    return Response(
+        content=wav_bytes,
+        media_type="audio/wav",
+        headers={
+            "X-TTS-Backend": tts.backend_name,
+            "X-Sample-Rate": str(out_rate),
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 def _ws_token(websocket: WebSocket) -> str | None:
@@ -187,7 +285,29 @@ async def voice_stream(websocket: WebSocket) -> None:
         speech_rate=settings.voice_first.speech_rate,
         barge_in_enabled=settings.voice_first.barge_in_enabled,
     )
-    pipeline = create_pipeline(session)
+    pipeline = await asyncio.to_thread(create_pipeline, session)
+    tts_task: asyncio.Task[None] | None = None
+    max_ws_audio_chunk_bytes = 262144
+
+    async def _cancel_tts_task() -> None:
+        nonlocal tts_task
+        if tts_task is not None and not tts_task.done():
+            pipeline.tts.cancel()
+            tts_task.cancel()
+            try:
+                await tts_task
+            except asyncio.CancelledError:
+                pass
+        tts_task = None
+
+    async def _stream_tts_response(text: str) -> None:
+        async for item in pipeline.generate_response(text):
+            if websocket.client_state != WebSocketState.CONNECTED:
+                break
+            if isinstance(item, bytes):
+                await websocket.send_bytes(item)
+            else:
+                await websocket.send_json(item.to_dict())
 
     try:
         # Send greeting
@@ -216,8 +336,17 @@ async def voice_stream(websocket: WebSocket) -> None:
 
             # Binary audio data
             if "bytes" in message and message["bytes"]:
-                events = await pipeline.process_audio_chunk(message["bytes"])
+                raw_chunk = message["bytes"]
+                if len(raw_chunk) > max_ws_audio_chunk_bytes:
+                    if websocket.client_state == WebSocketState.CONNECTED:
+                        await websocket.send_json(
+                            {"type": "error", "error": "Audio chunk exceeds 256 KB limit."}
+                        )
+                    continue
+                events = await pipeline.process_audio_chunk(raw_chunk)
                 for event in events:
+                    if event.type == "response_end" and event.data == "barge_in":
+                        await _cancel_tts_task()
                     if websocket.client_state == WebSocketState.CONNECTED:
                         await websocket.send_json(event.to_dict())
 
@@ -242,22 +371,22 @@ async def voice_stream(websocket: WebSocket) -> None:
                     )
 
                 elif msg_type == "audio_end":
+                    prev_count = len(session.transcripts)
                     events = await pipeline.handle_audio_end()
+                    saw_error = False
                     for event in events:
+                        if event.type == "error":
+                            saw_error = True
                         if websocket.client_state == WebSocketState.CONNECTED:
                             await websocket.send_json(event.to_dict())
 
-                    # Generate response based on transcripts
-                    if session.transcripts:
+                    if len(session.transcripts) > prev_count:
+                        await _cancel_tts_task()
                         last_text = session.transcripts[-1]
                         response = _generate_clinical_response(last_text, session)
-                        async for item in pipeline.generate_response(response):
-                            if websocket.client_state != WebSocketState.CONNECTED:
-                                break
-                            if isinstance(item, bytes):
-                                await websocket.send_bytes(item)
-                            else:
-                                await websocket.send_json(item.to_dict())
+                        tts_task = asyncio.create_task(_stream_tts_response(response))
+                    elif not saw_error and websocket.client_state == WebSocketState.CONNECTED:
+                        await websocket.send_json({"type": "response_end"})
 
                 elif msg_type == "image_with_transcript":
                     session.image_captured = True
@@ -348,6 +477,7 @@ async def voice_stream(websocket: WebSocket) -> None:
                 }
             )
     finally:
+        await _cancel_tts_task()
         session.complete()
         pipeline.reset()
         logger.info(

@@ -262,7 +262,7 @@ export function ExplainabilityPanel() {
   const hasCurrentResult = !!resultMap[activeXaiMethod];
 
   return (
-    <div className="card-tactile">
+    <div id="explainability-section" className="card-tactile">
       <div className="px-4 py-3.5 bg-slate-50 border-b-2 border-slate-200 space-y-3">
         <h3 className="font-bold text-sm text-slate-900">Explainability Methods</h3>
         <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1" role="tablist" aria-label="Explainability methods">

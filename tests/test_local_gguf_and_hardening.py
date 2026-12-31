@@ -364,9 +364,12 @@ def test_offline_rag_numpy_cosine_and_llama_server(tmp_path: Path, monkeypatch):
 
     import backend.app.offline_rag as offline_rag_mod
 
+    fake_client = MagicMock()
+    fake_client.is_closed = False
+    fake_client.post.return_value = FakeResp()
     fake_httpx = MagicMock()
     fake_httpx.get.return_value = FakeResp()
-    fake_httpx.post.return_value = FakeResp()
+    fake_httpx.Client.return_value = fake_client
     monkeypatch.setattr(offline_rag_mod, "_httpx", fake_httpx)
 
     pipeline = OfflineRAGPipeline(index_dir=str(tmp_path), similarity_threshold=0.2, cache_size=2)
@@ -378,7 +381,7 @@ def test_offline_rag_numpy_cosine_and_llama_server(tmp_path: Path, monkeypatch):
     results = pipeline.search("diabetic retinopathy", top_k=1)
     assert len(results) == 1
     assert results[0].passage_id == "p1"
-    call_kwargs = fake_httpx.post.call_args.kwargs
+    call_kwargs = fake_client.post.call_args.kwargs
     assert "headers" not in call_kwargs or "Authorization" not in call_kwargs["headers"]
 
 

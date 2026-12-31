@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAppStore } from "@/stores/app-store";
 import { usePredict } from "@/hooks/use-predict";
 
@@ -11,10 +11,56 @@ export function ImageUpload({ onStatusChange }: ImageUploadProps) {
   const { imageFile, imagePreview, setImage, clearImage } = useAppStore();
   const predict = usePredict();
   const [isDragging, setIsDragging] = useState(false);
+  const predictMutateRef = useRef(predict.mutate);
+  const predictResetRef = useRef(predict.reset);
+  const predictPendingRef = useRef(predict.isPending);
+  const imageFileRef = useRef(imageFile);
+
+  useEffect(() => {
+    predictMutateRef.current = predict.mutate;
+    predictResetRef.current = predict.reset;
+    predictPendingRef.current = predict.isPending;
+    imageFileRef.current = imageFile;
+  }, [predict.mutate, predict.reset, predict.isPending, imageFile]);
 
   useEffect(() => {
     onStatusChange?.({ isPending: predict.isPending, isError: predict.isError });
   }, [predict.isPending, predict.isError, onStatusChange]);
+
+  useEffect(() => {
+    const isEditable = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      return ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable;
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      if (isEditable(e.target)) return;
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].type === "image/jpeg" || items[i].type === "image/png") {
+          const file = items[i].getAsFile();
+          if (file) {
+            predictResetRef.current();
+            setImage(file);
+            break;
+          }
+        }
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || isEditable(e.target)) return;
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && imageFileRef.current && !predictPendingRef.current) {
+        e.preventDefault();
+        predictMutateRef.current(imageFileRef.current);
+      }
+    };
+    window.addEventListener("paste", onPaste);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("paste", onPaste);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [setImage]);
 
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
@@ -86,7 +132,7 @@ export function ImageUpload({ onStatusChange }: ImageUploadProps) {
                   Drop retinal fundus image here
                 </p>
                 <p className="text-xs text-slate-600 mt-1">
-                  or tap to browse (JPEG or PNG, max 10 MB)
+                  or tap to browse, paste from clipboard (Ctrl+V) — JPEG or PNG, max 10 MB
                 </p>
               </div>
             </div>
@@ -134,7 +180,7 @@ export function ImageUpload({ onStatusChange }: ImageUploadProps) {
       )}
 
       {predict.isError && (
-        <div className="bg-red-50 border-2 border-red-300 text-red-950 rounded-2xl p-4 text-sm flex items-start gap-3 animate-pop-in" role="alert">
+        <div className="bg-red-50 border-2 border-red-300 text-red-950 rounded-2xl p-4 text-sm flex items-start gap-3 animate-shake-gentle" role="alert">
           <span className="w-7 h-7 rounded-full bg-red-600 text-white shrink-0 flex items-center justify-center" aria-hidden="true">
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />

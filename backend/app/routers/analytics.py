@@ -21,6 +21,7 @@ router = APIRouter(prefix="/api/v1", tags=["analytics"])
 @router.get("/system/info")
 async def system_info():
     """Deployment and system information for the platform dashboard."""
+    from backend.app.core.voice_pipeline import get_voice_status
     from backend.app.routers.health import get_sla_target_p99_ms
     from src.agents import llm as agent_llm
 
@@ -94,6 +95,7 @@ async def system_info():
             "cache": llm_runtime["cache"],
         },
         "offline_rag": offline_info,
+        "voice": get_voice_status(),
         "capabilities": {
             "explainability_methods": ["GradCAM", "LIME", "SHAP", "Integrated Gradients", "ELI5"],
             "clinical_reasoning": True,
@@ -103,9 +105,11 @@ async def system_info():
             "drift_detection": True,
             "local_gguf": settings.local_llm.enabled,
             "offline_rag": settings.offline_rag.enabled,
+            "local_voice": settings.voice_first.enabled,
         },
         "compliance": {
             "eu_ai_act": "conformity_ready",
+            "eu_ai_act_regulation": "EU 2024/1689 (Digital Omnibus 2026/1744)",
             "fda_samd": "pre_submission",
             "data_governance": True,
             "model_cards": True,

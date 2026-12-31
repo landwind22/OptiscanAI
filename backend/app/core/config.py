@@ -5,6 +5,7 @@ Example: TELEMETRY__ENABLED=true, MLFLOW__TRACKING_URI=http://mlflow:5000
 """
 
 import os
+from typing import Literal
 
 from pydantic import BaseModel, model_validator
 from pydantic_settings import BaseSettings
@@ -221,12 +222,14 @@ class VoiceFirstSettings(BaseModel):
     """Voice-first mobile experience (Phase 5)."""
 
     enabled: bool = False
-    default_language: str = "en-ug"  # Ugandan English
-    asr_model: str = "whisper-tiny"  # whisper-tiny | whisper-base
-    asr_model_path: str = "models/voice/whisper-tiny.onnx"
-    tts_engine: str = "piper"  # piper | sherpa
-    tts_model_path: str = "models/voice/piper-en-ug.onnx"
-    vad_sensitivity: float = 0.6  # 0.0-1.0, higher = more sensitive
+    default_language: str = "en-ug"
+    asr_backend: Literal["whisper_cpp", "faster_whisper", "auto"] = "whisper_cpp"
+    asr_model: str = "ggml-tiny-q5_1"
+    asr_model_path: str = "models/voice/ggml-tiny-q5_1.bin"
+    tts_engine: Literal["piper", "gguf_tts", "auto"] = "piper"
+    tts_model_path: str = "models/voice/en_US-lessac-medium.onnx"
+    tts_gguf_url: str = ""
+    vad_sensitivity: float = 0.6
     barge_in_enabled: bool = True
     speech_rate: float = 1.0
     max_recording_seconds: float = 30.0

@@ -169,6 +169,8 @@ class OfflineRAGPipeline:
         self._embed_url: str = ""
         self._embed_model: str = ""
         self._embed_dim: int = 0
+        self._http_client: Any = None
+        self._http_client_lock = threading.Lock()
         self._bundle_version: str = "unknown"
         self._loaded: bool = False
 
@@ -188,6 +190,13 @@ class OfflineRAGPipeline:
         self._embeddings = None
         self._passages = []
         self._embedder = None
+        with self._http_client_lock:
+            if self._http_client is not None:
+                try:
+                    self._http_client.close()
+                except Exception as exc:
+                    logger.debug("Offline RAG HTTP client close error: %s", exc)
+                self._http_client = None
         self._loaded = False
         logger.info("Offline RAG pipeline shut down")
 
@@ -374,14 +383,17 @@ class OfflineRAGPipeline:
             return None
 
     def _embed_llama_server(self, text: str) -> "_np.ndarray":
-        """Embed text via llama.cpp OpenAI-compatible /v1/embeddings endpoint."""
         if _httpx is None:
             raise RuntimeError("httpx not available for llama_server embedder")
-        resp = _httpx.post(
-            f"{self._embed_url}/embeddings",
-            json={"model": self._embed_model, "input": text[:2048]},
-            timeout=15.0,
-        )
+        payload = {"model": self._embed_model, "input": text[:2048]}
+        with self._http_client_lock:
+            if self._http_client is None or getattr(self._http_client, "is_closed", False):
+                self._http_client = _httpx.Client(
+                    timeout=15.0,
+                    limits=_httpx.Limits(max_connections=10, max_keepalive_connections=5),
+                )
+            client = self._http_client
+        resp = client.post(f"{self._embed_url}/embeddings", json=payload)
         resp.raise_for_status()
         data = resp.json().get("data") or []
         if not data or "embedding" not in data[0]:

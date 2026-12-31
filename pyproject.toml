@@ -137,9 +137,8 @@ coreml = [
 
 # Phase 2: Voice-First
 voice = [
-    "faster-whisper>=1.0.0",
-    "soundfile>=0.12.0",
-    "resampy>=0.4.0",
+    "pywhispercpp>=1.3.0",
+    "piper-tts>=1.3.0",
 ]
 
 # Phase 3: Uganda Ecosystem

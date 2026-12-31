@@ -4,11 +4,15 @@ import { useMutation } from "@tanstack/react-query";
 import {
   agenticScreenImage,
   searchOfflineGuidelines,
+  synthesizeVoiceSpeech,
+  transcribeVoiceAudio,
   type AgenticScreenResponse,
   type OfflineSearchResponse,
 } from "@/lib/api";
 import { useAppStore } from "@/stores/app-store";
 import { useToast } from "@/components/ui/toast-provider";
+import { playCue } from "@/lib/sound-cues";
+import { encodeWav16k } from "@/lib/audio-pcm";
 
 interface ClinicalNarrativePanelProps {
   onNarrativeReady?: (report: AgenticScreenResponse) => void;
@@ -18,6 +22,9 @@ export function ClinicalNarrativePanel({ onNarrativeReady }: ClinicalNarrativePa
   const { imageFile, result, threshold } = useAppStore();
   const { notify } = useToast();
   const [transcript, setTranscript] = useState("");
+  const [isRecording, setIsRecording] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
   const [reportState, setReportState] = useState<{
     resultRef: unknown;
     data: AgenticScreenResponse;
@@ -30,7 +37,18 @@ export function ClinicalNarrativePanel({ onNarrativeReady }: ClinicalNarrativePa
     resultRef: unknown;
     data: OfflineSearchResponse;
   } | null>(null);
+
   const abortRef = useRef<AbortController | null>(null);
+  const audioAbortRef = useRef<AbortController | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  const recCtxRef = useRef<AudioContext | null>(null);
+  const recProcRef = useRef<ScriptProcessorNode | null>(null);
+  const recStreamRef = useRef<MediaStream | null>(null);
+  const recChunksRef = useRef<Float32Array[]>([]);
+  const recStartingRef = useRef(false);
+  const recTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const mountedRef = useRef(true);
 
   const report = reportState && reportState.resultRef === result ? reportState.data : null;
   const ragResult = ragState && ragState.resultRef === result ? ragState.data : null;
@@ -40,11 +58,44 @@ export function ClinicalNarrativePanel({ onNarrativeReady }: ClinicalNarrativePa
   const guidelineQuery =
     guidelineInput && guidelineInput.resultRef === result ? guidelineInput.value : defaultQuery;
 
+  const stopAudio = () => {
+    audioAbortRef.current?.abort();
+    audioRef.current?.pause();
+    audioRef.current = null;
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+    }
+    setIsSpeaking(false);
+  };
+
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      clearTimeout(recTimerRef.current);
       abortRef.current?.abort();
+      audioAbortRef.current?.abort();
+      audioRef.current?.pause();
+      if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+      recProcRef.current?.disconnect();
+      recStreamRef.current?.getTracks().forEach((t) => t.stop());
+      recCtxRef.current?.close().catch(() => {});
     };
   }, []);
+
+  useEffect(() => {
+    return () => {
+      audioAbortRef.current?.abort();
+      audioRef.current?.pause();
+      audioRef.current = null;
+      if (audioUrlRef.current) {
+        URL.revokeObjectURL(audioUrlRef.current);
+        audioUrlRef.current = null;
+      }
+      setIsSpeaking(false);
+    };
+  }, [result]);
 
   const narrativeMutation = useMutation({
     mutationFn: async () => {
@@ -60,6 +111,10 @@ export function ClinicalNarrativePanel({ onNarrativeReady }: ClinicalNarrativePa
       if (useAppStore.getState().result !== targetResult) return;
       setReportState({ resultRef: targetResult, data });
       onNarrativeReady?.(data);
+      const priority = data.report.referral_priority;
+      if (priority !== "EMERGENCY" && priority !== "URGENT") {
+        playCue("complete");
+      }
       notify(
         "success",
         "AI clinical report ready",
@@ -68,6 +123,7 @@ export function ClinicalNarrativePanel({ onNarrativeReady }: ClinicalNarrativePa
     },
     onError: (err: Error) => {
       if (err.name === "AbortError") return;
+      playCue("attention");
       notify("error", "Report generation failed", err.message);
     },
   });
@@ -94,6 +150,139 @@ export function ClinicalNarrativePanel({ onNarrativeReady }: ClinicalNarrativePa
 
   const rep = report?.report;
 
+  const stopAndTranscribeDictation = async () => {
+    clearTimeout(recTimerRef.current);
+    recTimerRef.current = undefined;
+    const proc = recProcRef.current;
+    const stream = recStreamRef.current;
+    const ctx = recCtxRef.current;
+    if (!ctx && !stream) return;
+    recProcRef.current = null;
+    recStreamRef.current = null;
+    recCtxRef.current = null;
+    const chunks = recChunksRef.current;
+    recChunksRef.current = [];
+    const srcRate = ctx?.sampleRate ?? 16000;
+    proc?.disconnect();
+    stream?.getTracks().forEach((t) => t.stop());
+    if (mountedRef.current) setIsRecording(false);
+    await ctx?.close().catch(() => {});
+    const wavBlob = encodeWav16k(chunks, srcRate);
+    if (!mountedRef.current) return;
+    try {
+      setIsTranscribing(true);
+      const res = await transcribeVoiceAudio(wavBlob, "en");
+      if (!mountedRef.current) return;
+      if (res.text.trim()) {
+        setTranscript((prev) => (prev.trim() ? `${prev.trim()} ${res.text.trim()}` : res.text.trim()));
+        playCue("step");
+        notify("success", "Dictation transcribed", `Transcribed locally via ${res.backend}.`);
+      } else {
+        notify("info", "No speech detected", "Try speaking closer to the microphone.");
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        notify("warning", "Local transcription failed", (err as Error).message);
+      }
+    } finally {
+      if (mountedRef.current) setIsTranscribing(false);
+    }
+  };
+
+  const handleToggleDictation = async () => {
+    if (isRecording) {
+      await stopAndTranscribeDictation();
+      return;
+    }
+    if (recStartingRef.current) return;
+    recStartingRef.current = true;
+
+    let stream: MediaStream | null = null;
+    let ctx: AudioContext | null = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      ctx = new AudioContext();
+      if (ctx.state === "suspended") {
+        await ctx.resume();
+      }
+      const src = ctx.createMediaStreamSource(stream);
+      const proc = ctx.createScriptProcessor(4096, 1, 1);
+      recChunksRef.current = [];
+      proc.onaudioprocess = (ev) => {
+        recChunksRef.current.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
+      };
+      src.connect(proc);
+      proc.connect(ctx.destination);
+      recStreamRef.current = stream;
+      recCtxRef.current = ctx;
+      recProcRef.current = proc;
+      setIsRecording(true);
+      recTimerRef.current = setTimeout(() => {
+        notify("info", "Dictation capped at 30 seconds", "Transcribing captured audio.");
+        void stopAndTranscribeDictation();
+      }, 30_000);
+    } catch (err) {
+      stream?.getTracks().forEach((t) => t.stop());
+      ctx?.close().catch(() => {});
+      if (mountedRef.current) {
+        const isDenied =
+          err instanceof DOMException &&
+          (err.name === "NotAllowedError" || err.name === "PermissionDeniedError");
+        notify(
+          "error",
+          isDenied ? "Microphone permission denied" : "Microphone unavailable",
+          isDenied
+            ? "Grant microphone permission to dictate patient history."
+            : err instanceof Error && err.message
+              ? err.message
+              : "Could not initialize audio capture.",
+        );
+      }
+    } finally {
+      recStartingRef.current = false;
+    }
+  };
+
+  const handleReadReport = async () => {
+    if (!rep) return;
+    if (isSpeaking) {
+      stopAudio();
+      return;
+    }
+    const ctrl = new AbortController();
+    audioAbortRef.current = ctrl;
+    try {
+      setIsSpeaking(true);
+      const wavBlob = await synthesizeVoiceSpeech(rep.clinical_narrative.slice(0, 1100), 1.0, "en-ug", ctrl.signal);
+      if (audioAbortRef.current !== ctrl || ctrl.signal.aborted || !mountedRef.current) {
+        return;
+      }
+      const url = URL.createObjectURL(wavBlob);
+      audioUrlRef.current = url;
+      const audio = new Audio(url);
+      audioRef.current = audio;
+      audio.onended = () => {
+        if (audioRef.current === audio) stopAudio();
+      };
+      audio.onerror = () => {
+        if (audioRef.current !== audio) return;
+        stopAudio();
+        notify("warning", "Audio playback failed", "Could not play synthesized speech.");
+      };
+      await audio.play();
+    } catch (err) {
+      if (audioAbortRef.current !== ctrl) return;
+      if ((err as Error).name !== "AbortError" && mountedRef.current) {
+        notify("warning", "Local TTS unavailable", (err as Error).message);
+      }
+      stopAudio();
+    }
+  };
+
   const handleCopy = async () => {
     if (!rep) return;
     try {
@@ -105,7 +294,7 @@ export function ClinicalNarrativePanel({ onNarrativeReady }: ClinicalNarrativePa
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
+    <div id="clinical-narrative-section" className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
       <section className="card-tactile flex flex-col">
         <div className="px-4 sm:px-5 py-3.5 bg-slate-50 border-b-2 border-slate-200 flex items-center justify-between gap-2">
           <h3 className="font-bold text-sm text-slate-900">AI Clinical Narrative</h3>
@@ -116,9 +305,21 @@ export function ClinicalNarrativePanel({ onNarrativeReady }: ClinicalNarrativePa
 
         <div className="p-4 sm:p-5 space-y-4 flex-1 flex flex-col">
           <div>
-            <label htmlFor="patient-history-input" className="block text-xs font-bold text-slate-700 mb-1.5">
-              Optional patient symptoms or history (incorporated into report)
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label htmlFor="patient-history-input" className="block text-xs font-bold text-slate-700">
+                Optional patient symptoms or history
+              </label>
+              <button
+                type="button"
+                onClick={handleToggleDictation}
+                disabled={isTranscribing}
+                className={`btn-tactile text-xs min-h-[34px] py-1 px-2.5 ${
+                  isRecording ? "btn-tactile-danger" : "btn-tactile-secondary"
+                }`}
+              >
+                {isTranscribing ? "Transcribing..." : isRecording ? "Stop Dictation" : "Dictate History"}
+              </button>
+            </div>
             <textarea
               id="patient-history-input"
               rows={2}
@@ -170,7 +371,7 @@ export function ClinicalNarrativePanel({ onNarrativeReady }: ClinicalNarrativePa
               <div className="skeleton h-3.5 w-full" />
               <div className="skeleton h-3.5 w-5/6" />
               <p className="text-xs font-medium text-slate-600 pt-1">
-                Synthesizing findings with the configured clinical LLM chain (local CPU models may take up to ~60s).
+                Synthesizing clinical narrative...
               </p>
             </div>
           )}
@@ -207,13 +408,22 @@ export function ClinicalNarrativePanel({ onNarrativeReady }: ClinicalNarrativePa
                 {rep.clinical_narrative}
               </div>
 
-              <div className="flex items-center justify-between gap-2 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <span className="text-xs font-medium text-slate-600">
                   AI-assisted screening summary — specialist confirmation required.
                 </span>
-                <button type="button" onClick={handleCopy} className="btn-tactile btn-tactile-secondary text-xs min-h-[38px] py-1.5 px-3">
-                  Copy Report
-                </button>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={handleReadReport}
+                    className={`btn-tactile text-xs min-h-[38px] py-1.5 px-3 ${isSpeaking ? "btn-tactile-amber" : "btn-tactile-secondary"}`}
+                  >
+                    {isSpeaking ? "Stop Audio" : "Read Aloud"}
+                  </button>
+                  <button type="button" onClick={handleCopy} className="btn-tactile btn-tactile-secondary text-xs min-h-[38px] py-1.5 px-3">
+                    Copy Report
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -293,8 +503,7 @@ export function ClinicalNarrativePanel({ onNarrativeReady }: ClinicalNarrativePa
           {!ragResult && !ragMutation.isPending && (
             <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 text-xs text-slate-600 leading-relaxed">
               Query the local vectorized knowledge base of 45 retinal diseases, Uganda prevalence
-              weights, comorbidity links, and referral triage protocols — runs offline with zero
-              external API calls.
+              weights, comorbidity links, and referral triage protocols.
             </div>
           )}
         </div>

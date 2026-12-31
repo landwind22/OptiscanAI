@@ -186,6 +186,18 @@ class VADEngine:
             with self._model_lock:
                 self._model.reset_states()
 
+    def fork_for_session(self) -> "VADEngine":
+        """Create a per-session VAD sharing the loaded model and lock."""
+        clone = VADEngine(
+            sensitivity=self.sensitivity,
+            sample_rate=self.sample_rate,
+            min_speech_ms=self.min_speech_ms,
+            min_silence_ms=self.min_silence_ms,
+        )
+        clone._model = self._model
+        clone._model_lock = self._model_lock
+        return clone
+
     @property
     def is_speaking(self) -> bool:
         return self._is_speaking
