@@ -954,8 +954,23 @@ def test_ollama_podman_and_hf_space_configuration_invariants():
 
     wf = (root / ".github/workflows/deploy-hf-spaces.yml").read_text(encoding="utf-8")
     assert "HF_SPACE: landwind22/optiscanai" in wf
+    assert "tr -d '[:space:]'" in wf
+    assert "::add-mask::" in wf
+    assert '>> "$GITHUB_ENV"' in wf
     assert "--exclude='/data'" in wf
     assert "--exclude='*.egg-info'" in wf
     assert "b3642843993da60258b0960a0ee5b9e3479361f43d827cc9bc602a49852d5399" in wf
     assert "weights/fundus_gate.pth" in wf
     assert "permissions:\n  contents: read" in wf
+
+    keepalive_wf = (root / ".github/workflows/hf-keepalive.yml").read_text(encoding="utf-8")
+    assert "::add-mask::" in keepalive_wf
+    assert 'os.environ.pop("HF_TOKEN", "")' in keepalive_wf
+
+    docker_wf = (root / ".github/workflows/docker-publish.yml").read_text(encoding="utf-8")
+    assert "9b925c8173124605fb92acca2d8c762ea72e242bfda46b2f69bdfd592076af26" in docker_wf
+    assert "b3642843993da60258b0960a0ee5b9e3479361f43d827cc9bc602a49852d5399" in docker_wf
+    assert "tr -d '[:space:]'" in docker_wf
+    assert "::add-mask::" in docker_wf
+    assert 'docker pull "$IMAGE_REF"' in docker_wf
+    assert "password: ${{ env.DOCKERHUB_TOKEN }}" in docker_wf

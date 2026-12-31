@@ -66,15 +66,17 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
+          HF_TOKEN="$(printf '%s' "$HF_TOKEN" | tr -d '[:space:]')"
           if [ -z "$HF_TOKEN" ]; then
             echo "::error::HF_TOKEN secret is empty — set repo/org secret 'HF_TOKEN' to a Hugging Face write token before re-running."
             exit 1
           fi
+          echo "::add-mask::${HF_TOKEN}"
+          printf 'HF_TOKEN=%s\n' "${HF_TOKEN}" >> "$GITHUB_ENV"
           hf auth login --token "$HF_TOKEN"
 
       - name: Prepare Space bundle and verify model weights
         env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_SPACE: ${{ env.HF_SPACE }}
           EXPECTED_MODEL_SHA256: 9b925c8173124605fb92acca2d8c762ea72e242bfda46b2f69bdfd592076af26
           EXPECTED_GATE_SHA256: b3642843993da60258b0960a0ee5b9e3479361f43d827cc9bc602a49852d5399
@@ -145,7 +147,6 @@ jobs:
 
       - name: Upload bundle to HF Spaces via hf CLI
         env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_SPACE: ${{ env.HF_SPACE }}
         run: |
           hf upload "${HF_SPACE}" hf_space . \
@@ -156,7 +157,6 @@ jobs:
       - name: Verify the Space builds and serves
         timeout-minutes: 30
         env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_SPACE: ${{ env.HF_SPACE }}
         run: |
           if ! hf spaces wait "${HF_SPACE}" --timeout 25m; then
