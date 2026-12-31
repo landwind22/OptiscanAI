@@ -84,6 +84,33 @@ services:
       start_period: 20s
     restart: unless-stopped
 
+  llama-tts:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    container_name: retinal-llama-tts
+    profiles: [local-voice]
+    command:
+      - -m
+      - /models/${VOICE_FIRST__TTS_GGUF_FILE:-OuteTTS-0.3-500M-Q4_K_M.gguf}
+      - --host
+      - 0.0.0.0
+      - --port
+      - "18083"
+      - -c
+      - "2048"
+      - -np
+      - "1"
+    ports:
+      - "127.0.0.1:18083:18083"
+    volumes:
+      - ${LOCAL_GGUF_DIR:-../models/gguf}:/models:ro
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:18083/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 25s
+    restart: unless-stopped
+
   api:
     image: landwind/optiscan-ai:latest
     build:
@@ -112,7 +139,13 @@ services:
       - QUANTIZATION__ENABLED=${QUANTIZATION__ENABLED:-false}
       - QUANTIZATION__ACTIVE_FORMAT=${QUANTIZATION__ACTIVE_FORMAT:-}
       - QUANTIZATION__TORCH_COMPILE_ENABLED=${QUANTIZATION__TORCH_COMPILE_ENABLED:-false}
-      - VOICE_FIRST__ENABLED=${VOICE_FIRST__ENABLED:-false}
+      - VOICE_FIRST__ENABLED=${VOICE_FIRST__ENABLED:-true}
+      - VOICE_FIRST__ASR_BACKEND=whisper_cpp
+      - VOICE_FIRST__ASR_MODEL=ggml-tiny-q5_1
+      - VOICE_FIRST__ASR_MODEL_PATH=/opt/voice-models/ggml-tiny-q5_1.bin
+      - VOICE_FIRST__TTS_ENGINE=piper
+      - VOICE_FIRST__TTS_MODEL_PATH=/opt/voice-models/en_US-lessac-medium.onnx
+      - VOICE_FIRST__TTS_GGUF_URL=${VOICE_FIRST__TTS_GGUF_URL:-}
       - FEDERATED__ENABLED=${FEDERATED__ENABLED:-false}
       - MULTIMODAL__ENABLED=${MULTIMODAL__ENABLED:-false}
       - DATABASE__ENABLED=${DATABASE__ENABLED:-true}
@@ -170,6 +203,13 @@ services:
       - OFFLINE_RAG__ENABLED=${OFFLINE_RAG__ENABLED:-false}
       - OFFLINE_RAG__INDEX_DIR=data/offline_rag/index
       - OFFLINE_RAG__BUNDLES_DIR=data/offline_rag/bundles
+      - VOICE_FIRST__ENABLED=${VOICE_FIRST__ENABLED:-true}
+      - VOICE_FIRST__ASR_BACKEND=whisper_cpp
+      - VOICE_FIRST__ASR_MODEL=ggml-tiny-q5_1
+      - VOICE_FIRST__ASR_MODEL_PATH=/opt/voice-models/ggml-tiny-q5_1.bin
+      - VOICE_FIRST__TTS_ENGINE=piper
+      - VOICE_FIRST__TTS_MODEL_PATH=/opt/voice-models/en_US-lessac-medium.onnx
+      - VOICE_FIRST__TTS_GGUF_URL=${VOICE_FIRST__TTS_GGUF_URL:-}
       - DATABASE__ENABLED=${DATABASE__ENABLED:-true}
       - DATABASE__URL=postgresql+asyncpg://${POSTGRES_USER:-optiscan}:${POSTGRES_PASSWORD:-optiscan}@postgres:5432/${POSTGRES_DB:-optiscan}
       - BILLING__ENABLED=${BILLING__ENABLED:-true}
@@ -204,6 +244,13 @@ services:
       - FUNDUS_GATE__ENABLED=true
       - FUNDUS_GATE__MODEL_PATH=weights/fundus_gate.pth
       - TRIAGE_MODEL_ENABLED=true
+      - VOICE_FIRST__ENABLED=${VOICE_FIRST__ENABLED:-true}
+      - VOICE_FIRST__ASR_BACKEND=whisper_cpp
+      - VOICE_FIRST__ASR_MODEL=ggml-tiny-q5_1
+      - VOICE_FIRST__ASR_MODEL_PATH=/opt/voice-models/ggml-tiny-q5_1.bin
+      - VOICE_FIRST__TTS_ENGINE=piper
+      - VOICE_FIRST__TTS_MODEL_PATH=/opt/voice-models/en_US-lessac-medium.onnx
+      - VOICE_FIRST__TTS_GGUF_URL=${VOICE_FIRST__TTS_GGUF_URL:-}
       - DATABASE__ENABLED=${HF_DATABASE__ENABLED:-false}
       - BILLING__ENABLED=${HF_BILLING__ENABLED:-false}
       - EMBEDDED_POSTGRES__ENABLED=${HF_EMBEDDED_POSTGRES__ENABLED:-true}

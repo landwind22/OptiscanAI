@@ -20,6 +20,10 @@ data/
 !models/*.pth
 !weights/*.pth
 *.onnx
+models/voice/*.bin
+models/voice/*.gguf
+models/voice/*.onnx
+models/voice/*.onnx.json
 wandb/
 mlruns/
 

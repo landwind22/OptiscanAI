@@ -3,6 +3,7 @@ FastAPI application entry point with modern lifespan management.
 UV-managed, production-ready retinal disease classification API.
 """
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -140,6 +141,22 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Agent startup failed (non-fatal): {e}", exc_info=True)
 
+    if settings.resilience.enabled:
+        try:
+            from backend.app.core.graceful_degradation import init_graceful_degradation
+
+            init_graceful_degradation()
+        except Exception as e:
+            logger.warning(f"Graceful degradation init failed (non-fatal): {e}")
+
+    if settings.voice_first.enabled:
+        try:
+            from backend.app.core.voice_pipeline import init_voice_pipeline
+
+            await asyncio.to_thread(init_voice_pipeline)
+        except Exception as e:
+            logger.warning(f"Voice pipeline warm-up failed (non-fatal): {e}")
+
     from backend.app.middleware.load_shedder import lag_monitor
 
     lag_monitor.start()
@@ -151,6 +168,20 @@ async def lifespan(app: FastAPI):
     if orchestrator:
         await orchestrator.stop()
     model_service.unload()
+
+    try:
+        from backend.app.core.voice_pipeline import shutdown_voice_pipeline
+
+        shutdown_voice_pipeline()
+    except Exception:
+        pass
+
+    try:
+        from backend.app.offline_rag import OfflineRAGPipeline
+
+        OfflineRAGPipeline.shutdown_if_loaded()
+    except Exception:
+        pass
 
     if settings.telemetry.enabled:
         try:

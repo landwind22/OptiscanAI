@@ -47,10 +47,9 @@ RUN --mount=type=cache,target=/root/.cache/uv \
         --extra-index-url https://download.pytorch.org/whl/cu124 \
         --index-strategy unsafe-best-match
 
-# Install project deps (torch already satisfied, skips re-download)
 COPY pyproject.toml /app/pyproject.toml
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --python /opt/venv/bin/python . && \
+    uv pip install --python /opt/venv/bin/python ".[voice]" && \
     find /opt/venv -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null; \
     find /opt/venv -name "*.pyc" -delete 2>/dev/null; \
     find /opt/venv -type d -name "tests" -exec rm -rf {} + 2>/dev/null; \
@@ -104,7 +103,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get update && apt-get install -y --no-install-recommends \
     python3.11 \
     curl ca-certificates \
-    libglib2.0-0 libgomp1 \
+    libglib2.0-0 libgomp1 espeak-ng \
     nginx supervisor \
     postgresql-14 postgresql-client-14 \
     && apt-get purge -y software-properties-common \
@@ -141,6 +140,18 @@ COPY weights/fundus_gate.pth ./weights/fundus_gate.pth
 # Learned triage head: 3 KB of JSON weights (no pickle, no sklearn at serve
 # time). Replaces the external-LLM triage call; see docs/28 §0.5/§0.8.
 COPY models/triage/triage_model.json ./models/triage/triage_model.json
+
+ARG WHISPER_GGML_URL=https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin
+ARG PIPER_VOICE_URL=https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx
+ARG PIPER_CONFIG_URL=https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json
+RUN mkdir -p /opt/voice-models \
+    && curl -fsSL --retry 3 -o /opt/voice-models/ggml-tiny-q5_1.bin "${WHISPER_GGML_URL}" \
+    && curl -fsSL --retry 3 -o /opt/voice-models/en_US-lessac-medium.onnx "${PIPER_VOICE_URL}" \
+    && curl -fsSL --retry 3 -o /opt/voice-models/en_US-lessac-medium.onnx.json "${PIPER_CONFIG_URL}" \
+    && test "$(stat -c%s /opt/voice-models/ggml-tiny-q5_1.bin)" -gt 20000000 \
+    && test "$(stat -c%s /opt/voice-models/en_US-lessac-medium.onnx)" -gt 30000000 \
+    && test "$(stat -c%s /opt/voice-models/en_US-lessac-medium.onnx.json)" -gt 1000 \
+    && chmod -R a+rX /opt/voice-models
 
 # Non-root user + directories in single layer (postgres user is created by apt)
 RUN groupadd -r optiscan && useradd -r -g optiscan -d /app -s /sbin/nologin optiscan \
@@ -310,6 +321,12 @@ ENV MODEL_PATH=models/model_vignn_rank1.pth \
     LOCAL_LLM__EMBEDDING_URL=http://127.0.0.1:18082/v1 \
     LOCAL_LLM__EMBEDDING_MODEL=bge-m3-q8_0 \
     OFFLINE_RAG__ENABLED=false \
+    VOICE_FIRST__ENABLED=true \
+    VOICE_FIRST__ASR_BACKEND=whisper_cpp \
+    VOICE_FIRST__ASR_MODEL=ggml-tiny-q5_1 \
+    VOICE_FIRST__ASR_MODEL_PATH=/opt/voice-models/ggml-tiny-q5_1.bin \
+    VOICE_FIRST__TTS_ENGINE=piper \
+    VOICE_FIRST__TTS_MODEL_PATH=/opt/voice-models/en_US-lessac-medium.onnx \
     DATABASE__ENABLED=true \
     EMBEDDED_POSTGRES__ENABLED=true \
     DATABASE__URL="postgresql+asyncpg://optiscan:optiscan@127.0.0.1:5432/optiscan" \

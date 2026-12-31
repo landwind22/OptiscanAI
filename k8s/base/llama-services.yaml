@@ -1,0 +1,172 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llama-chat
+  namespace: retinalai
+  labels:
+    app: llama-chat
+    component: local-llm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: llama-chat
+  template:
+    metadata:
+      labels:
+        app: llama-chat
+        component: local-llm
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      containers:
+        - name: llama-chat
+          image: ghcr.io/ggml-org/llama.cpp:server
+          args:
+            - -m
+            - /models/Qwen3-8B-Q4_K_M.gguf
+            - --alias
+            - Qwen3-8B-Q4_K_M
+            - --host
+            - 0.0.0.0
+            - --port
+            - "18081"
+            - -c
+            - "4096"
+            - -np
+            - "1"
+            - --reasoning
+            - "off"
+          ports:
+            - containerPort: 18081
+              name: http
+          volumeMounts:
+            - name: gguf-models
+              mountPath: /models
+              readOnly: true
+          resources:
+            requests:
+              cpu: "2"
+              memory: "6Gi"
+            limits:
+              cpu: "8"
+              memory: "10Gi"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 45
+            periodSeconds: 30
+      volumes:
+        - name: gguf-models
+          persistentVolumeClaim:
+            claimName: retinalai-gguf-models
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: llama-chat
+  namespace: retinalai
+spec:
+  selector:
+    app: llama-chat
+  ports:
+    - port: 18081
+      targetPort: http
+      protocol: TCP
+      name: http
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llama-embed
+  namespace: retinalai
+  labels:
+    app: llama-embed
+    component: local-embeddings
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: llama-embed
+  template:
+    metadata:
+      labels:
+        app: llama-embed
+        component: local-embeddings
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      containers:
+        - name: llama-embed
+          image: ghcr.io/ggml-org/llama.cpp:server
+          args:
+            - -m
+            - /models/bge-m3-q8_0.gguf
+            - --alias
+            - bge-m3-q8_0
+            - --embeddings
+            - --pooling
+            - cls
+            - --host
+            - 0.0.0.0
+            - --port
+            - "18082"
+            - -c
+            - "1024"
+            - -np
+            - "2"
+          ports:
+            - containerPort: 18082
+              name: http
+          volumeMounts:
+            - name: gguf-models
+              mountPath: /models
+              readOnly: true
+          resources:
+            requests:
+              cpu: "1"
+              memory: "1Gi"
+            limits:
+              cpu: "4"
+              memory: "3Gi"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 30
+      volumes:
+        - name: gguf-models
+          persistentVolumeClaim:
+            claimName: retinalai-gguf-models
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: llama-embed
+  namespace: retinalai
+spec:
+  selector:
+    app: llama-embed
+  ports:
+    - port: 18082
+      targetPort: http
+      protocol: TCP
+      name: http
+  type: ClusterIP

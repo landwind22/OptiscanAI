@@ -1,5 +1,5 @@
 "use client";
-import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 
 export type ToastTone = "success" | "warning" | "error" | "info";
 
@@ -45,34 +45,60 @@ const TONE_STYLES: Record<ToastTone, { box: string; iconBg: string; path: string
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
+  const timersRef = useRef<Map<string, number>>(new Map());
 
   const dismiss = useCallback((id: string) => {
+    const timer = timersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timersRef.current.delete(id);
+    }
     setItems((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
   const notify = useCallback(
     (tone: ToastTone, title: string, message?: string) => {
       const id = crypto.randomUUID();
-      setItems((prev) => [...prev.slice(-3), { id, tone, title, message }]);
-      window.setTimeout(() => dismiss(id), 4500);
+      setItems((prev) => {
+        const evicted = prev.length > 3 ? prev.slice(0, prev.length - 3) : [];
+        for (const item of evicted) {
+          const t = timersRef.current.get(item.id);
+          if (t !== undefined) {
+            window.clearTimeout(t);
+            timersRef.current.delete(item.id);
+          }
+        }
+        return [...prev.slice(-3), { id, tone, title, message }];
+      });
+      const timer = window.setTimeout(() => dismiss(id), tone === "error" ? 6500 : 4500);
+      timersRef.current.set(id, timer);
     },
     [dismiss],
   );
+
+  useEffect(() => {
+    const timers = timersRef.current;
+    return () => {
+      timers.forEach((timer) => window.clearTimeout(timer));
+      timers.clear();
+    };
+  }, []);
 
   return (
     <ToastContext.Provider value={{ notify }}>
       {children}
       <div
         className="fixed bottom-20 lg:bottom-5 right-4 z-[60] flex flex-col gap-2.5 w-[min(92vw,360px)] pointer-events-none"
-        aria-live="polite"
         aria-relevant="additions"
       >
         {items.map((item) => {
           const style = TONE_STYLES[item.tone];
+          const urgent = item.tone === "error" || item.tone === "warning";
           return (
             <div
               key={item.id}
-              role="status"
+              role={urgent ? "alert" : "status"}
+              aria-live={urgent ? "assertive" : "polite"}
               className={`pointer-events-auto rounded-2xl border-2 p-3.5 shadow-lg flex items-start gap-3 animate-pop-in ${style.box}`}
             >
               <span
@@ -90,7 +116,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               <button
                 type="button"
                 onClick={() => dismiss(item.id)}
-                className="min-w-[28px] min-h-[28px] flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0"
+                className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0"
                 aria-label="Dismiss notification"
               >
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>

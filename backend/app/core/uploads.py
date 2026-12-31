@@ -13,10 +13,16 @@ logger = logging.getLogger(__name__)
 _CHUNK_SIZE = 65536
 
 
-async def read_upload_bounded(file: UploadFile, max_bytes: int) -> bytes:
+async def read_upload_bounded(
+    file: UploadFile,
+    max_bytes: int,
+    allowed_prefixes: tuple[str, ...] = ("image/",),
+    error_message: str = "File must be an image (JPEG/PNG)",
+) -> bytes:
     """Read an uploaded file in chunks, aborting with 413 once max_bytes is exceeded."""
-    if not file.content_type or not file.content_type.startswith("image/"):
-        raise HTTPException(400, "File must be an image (JPEG/PNG)")
+    content_type = (file.content_type or "").lower()
+    if not any(content_type.startswith(prefix) for prefix in allowed_prefixes):
+        raise HTTPException(400, error_message)
 
     chunks: list[bytes] = []
     total = 0

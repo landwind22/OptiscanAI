@@ -72,15 +72,19 @@ async def readiness():
                 content={"status": "degraded", "model_loaded": True, "database_ready": False},
             )
 
+    from backend.app.core.voice_pipeline import get_voice_status
     from src.agents import llm as agent_llm
 
     runtime = await asyncio.to_thread(agent_llm.get_runtime_status)
+    voice_status = get_voice_status()
     return {
         "status": "ready",
         "model_loaded": True,
         "database_ready": db_ready,
         "local_llm_enabled": settings.local_llm.enabled,
         "offline_rag_enabled": settings.offline_rag.enabled,
+        "voice_enabled": settings.voice_first.enabled,
+        "voice_ready": bool(voice_status["asr_loaded"] or voice_status["tts_loaded"]),
         "circuit_breakers": {
             k: v.get("state", "closed") for k, v in runtime["circuit_breakers"].items()
         },

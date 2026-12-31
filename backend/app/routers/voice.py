@@ -4,7 +4,7 @@ Implements the protocol defined by the frontend at
 frontend/src/hooks/useVoiceWebSocket.ts:
 
 Client sends:
-  - binary: audio chunks (WebM/Opus, 250ms intervals)
+  - binary: audio chunks (16 kHz mono PCM16 or WAV)
   - JSON: {type: "config", language: "..."}
   - JSON: {type: "audio_end"}
   - JSON: {type: "image_with_transcript", image: "data:...", transcript: "..."}
@@ -22,16 +22,27 @@ import asyncio
 import base64
 import json
 import logging
-import os
 from uuid import uuid4
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Response,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.websockets import WebSocketState
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from backend.app.core.auth import get_current_user
 from backend.app.core.config import settings
 from backend.app.core.security import decode_access_token
-from backend.app.core.uploads import validate_and_open_image
+from backend.app.core.uploads import read_upload_bounded, validate_and_open_image
 from backend.app.core.voice_screening_session import (
     SessionPhase,
     VoiceScreeningSession,
@@ -43,11 +54,94 @@ router = APIRouter(tags=["voice"])
 
 
 def _is_enabled() -> bool:
-    """Check if voice-first is enabled."""
-    vf = getattr(settings, "voice_first", None)
-    if vf is not None and vf.enabled:
-        return True
-    return os.getenv("VOICE_FIRST__ENABLED", "false").lower() in ("1", "true", "yes")
+    return bool(settings.voice_first.enabled)
+
+
+class SynthesizeRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=1200)
+    speech_rate: float = Field(default=1.0, ge=0.5, le=2.0)
+    language: str = Field(default="en-ug", max_length=16)
+
+
+@router.get("/api/v1/voice/status")
+async def voice_status():
+    from backend.app.core.voice_pipeline import get_voice_status
+
+    return get_voice_status()
+
+
+@router.post("/api/v1/voice/transcribe", dependencies=[Depends(get_current_user)])
+async def voice_transcribe(
+    file: UploadFile = File(...),
+    language: str = Form("en"),
+):
+    if not _is_enabled():
+        raise HTTPException(503, "Voice-first is disabled. Set VOICE_FIRST__ENABLED=true.")
+
+    raw = await read_upload_bounded(
+        file,
+        settings.max_upload_size,
+        allowed_prefixes=("audio/", "application/octet-stream"),
+        error_message="File must be audio (WAV or PCM16).",
+    )
+    from backend.app.core.voice_pipeline import (
+        decode_audio_bytes,
+        get_voice_engines,
+        normalize_locale,
+    )
+
+    try:
+        audio_f32, _ = decode_audio_bytes(raw)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    if audio_f32.size == 0:
+        raise HTTPException(400, "Empty or unreadable audio payload.")
+
+    asr, _ = await asyncio.to_thread(get_voice_engines)
+    result = await asyncio.to_thread(asr.transcribe_array, audio_f32, normalize_locale(language))
+    if not result.available:
+        raise HTTPException(503, "Local ASR model is not loaded.")
+    if result.error:
+        raise HTTPException(500, f"Local ASR failed: {result.error}")
+
+    return {
+        "text": result.text,
+        "language": result.language,
+        "confidence": round(float(result.confidence), 4),
+        "duration_ms": round(float(result.duration_ms), 2),
+        "backend": result.backend,
+        "available": result.available,
+    }
+
+
+@router.post("/api/v1/voice/synthesize", dependencies=[Depends(get_current_user)])
+async def voice_synthesize(payload: SynthesizeRequest):
+    if not _is_enabled():
+        raise HTTPException(503, "Voice-first is disabled. Set VOICE_FIRST__ENABLED=true.")
+
+    from backend.app.core.tts_engine import TTSConfig
+    from backend.app.core.voice_pipeline import get_voice_engines, normalize_locale
+
+    _, tts = await asyncio.to_thread(get_voice_engines)
+    if not tts.is_available:
+        raise HTTPException(503, "Local TTS model is not loaded.")
+    cfg = TTSConfig(
+        language=payload.language,
+        speech_rate=payload.speech_rate,
+        sample_rate=tts.sample_rate,
+        locale=normalize_locale(payload.language),
+    )
+    wav_bytes = await asyncio.to_thread(tts.synthesize_wav_bytes, payload.text, cfg)
+    return Response(
+        content=wav_bytes,
+        media_type="audio/wav",
+        headers={
+            "X-TTS-Backend": tts.backend_name,
+            "X-Sample-Rate": str(tts.sample_rate),
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 def _ws_token(websocket: WebSocket) -> str | None:

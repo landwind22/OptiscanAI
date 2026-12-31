@@ -44,7 +44,9 @@ function formatSummary(summary: Record<string, unknown>): string {
 export function ReviewPage() {
   const [filterPriority, setFilterPriority] = useState<string | undefined>(undefined);
   const [notesById, setNotesById] = useState<Record<string, string>>({});
+  const [confirmedById, setConfirmedById] = useState<Record<string, boolean>>({});
   const [rationaleErrorId, setRationaleErrorId] = useState<string | null>(null);
+  const [confirmErrorId, setConfirmErrorId] = useState<string | null>(null);
   const reviewer = useAuthStore((s) => s.user?.email ?? s.user?.full_name ?? "clinical_user");
   const queryClient = useQueryClient();
   const { notify } = useToast();
@@ -61,7 +63,13 @@ export function ReviewPage() {
       resolveReview(id, decision, reviewer, notes),
     onSuccess: (res) => {
       setRationaleErrorId(null);
+      setConfirmErrorId(null);
       setNotesById((prev) => {
+        const next = { ...prev };
+        delete next[res.request_id];
+        return next;
+      });
+      setConfirmedById((prev) => {
         const next = { ...prev };
         delete next[res.request_id];
         return next;
@@ -75,23 +83,77 @@ export function ReviewPage() {
     },
   });
 
-  const handleDecision = (requestId: string, decision: Decision) => {
+  const handleDecision = (requestId: string, decision: Decision, priority: string) => {
     const notes = (notesById[requestId] ?? "").trim();
     if ((decision === "rejected" || decision === "modified") && !notes) {
       setRationaleErrorId(requestId);
       notify("warning", "Clinical rationale required", "Add brief notes before modifying or rejecting an AI finding.");
       return;
     }
+    const isHighRisk = priority === "urgent" || priority === "high";
+    if (decision === "confirmed" && isHighRisk && !confirmedById[requestId]) {
+      setConfirmErrorId(requestId);
+      notify("warning", "Active inspection required", "Confirm you independently inspected the image and attribution map.");
+      return;
+    }
     resolve.mutate({ id: requestId, decision, notes });
   };
+
+  const statsUnavailable = stats.isLoading || stats.isError;
+  const totalCount = stats.data?.total ?? 0;
+  const resolvedCount = stats.data?.resolved ?? 0;
+  const pendingCount = stats.data?.pending ?? 0;
+  const completionPct = statsUnavailable
+    ? 0
+    : totalCount > 0
+      ? Math.round((resolvedCount / totalCount) * 100)
+      : 100;
+  const queueCleared = !statsUnavailable && pendingCount === 0;
 
   return (
     <div className="space-y-5 sm:space-y-6 animate-fade-in">
       <div>
         <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Review Queue</h1>
         <p className="text-sm text-slate-600 mt-0.5">
-          Human-in-the-loop oversight with mandatory rationale for overrides (EU AI Act Article 14)
+          Human-in-the-loop oversight aligned with EU AI Act Art. 14 & Reg. (EU) 2026/1744
         </p>
+      </div>
+
+      <div className="card-tactile p-4 space-y-2.5">
+        <div className="flex items-center justify-between gap-2 text-xs font-bold text-slate-800">
+          <span>
+            {stats.isLoading
+              ? "Loading review queue status..."
+              : stats.isError
+                ? "Unable to load review queue status"
+                : queueCleared
+                  ? "Queue cleared — all assigned cases reviewed"
+                  : `${resolvedCount} of ${totalCount} reviews resolved`}
+          </span>
+          <span className={`tabular-nums ${stats.isError ? "text-red-700" : "text-teal-800"}`}>
+            {statsUnavailable ? "—" : `${completionPct}%`}
+          </span>
+        </div>
+        <div
+          className="progress-track-tactile"
+          role="progressbar"
+          aria-valuenow={statsUnavailable ? undefined : completionPct}
+          aria-valuemin={0}
+          aria-valuemax={100}
+        >
+          <div
+            className={`progress-fill-tactile ${
+              stats.isError
+                ? "bg-red-500"
+                : stats.isLoading
+                  ? "bg-slate-300"
+                  : queueCleared
+                    ? "bg-emerald-600"
+                    : "bg-teal-700"
+            }`}
+            style={{ width: statsUnavailable ? "0%" : `${Math.max(4, completionPct)}%` }}
+          />
+        </div>
       </div>
 
       {/* Stats Cards */}
@@ -181,6 +243,8 @@ export function ReviewPage() {
                       id={`review-note-${review.request_id}`}
                       rows={2}
                       value={noteVal}
+                      aria-invalid={needsNoteError}
+                      aria-describedby={needsNoteError ? `review-note-err-${review.request_id}` : undefined}
                       onChange={(e) => {
                         setNotesById((prev) => ({ ...prev, [review.request_id]: e.target.value }));
                         if (rationaleErrorId === review.request_id && e.target.value.trim()) {
@@ -190,21 +254,48 @@ export function ReviewPage() {
                       placeholder="Document your independent fundus assessment or correction rationale..."
                       className={`w-full rounded-xl border-2 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-500 focus:outline-none ${
                         needsNoteError
-                          ? "border-red-500 bg-red-50"
+                          ? "border-red-500 bg-red-50 animate-shake-gentle"
                           : "border-slate-300 focus:border-teal-700"
                       }`}
                     />
                     {needsNoteError && (
-                      <p className="text-xs font-bold text-red-700 mt-1">
+                      <p
+                        id={`review-note-err-${review.request_id}`}
+                        role="alert"
+                        className="text-xs font-bold text-red-700 mt-1"
+                      >
                         Enter clinical rationale before modifying or rejecting this AI prediction.
                       </p>
                     )}
                   </div>
 
+                  {(review.priority === "urgent" || review.priority === "high") && (
+                    <label
+                      className={`flex items-start gap-2.5 rounded-xl border-2 px-3 py-2.5 text-xs font-bold cursor-pointer ${
+                        confirmErrorId === review.request_id && !confirmedById[review.request_id]
+                          ? "border-red-500 bg-red-50 text-red-950 animate-shake-gentle"
+                          : "border-slate-200 bg-slate-50 text-slate-800"
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={Boolean(confirmedById[review.request_id])}
+                        onChange={(e) => {
+                          setConfirmedById((prev) => ({ ...prev, [review.request_id]: e.target.checked }));
+                          if (e.target.checked && confirmErrorId === review.request_id) setConfirmErrorId(null);
+                        }}
+                        className="mt-0.5 h-4 w-4 accent-teal-700 shrink-0"
+                      />
+                      <span>
+                        I independently inspected the fundus image and attribution map before confirming this {review.priority} finding.
+                      </span>
+                    </label>
+                  )}
+
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={() => handleDecision(review.request_id, "confirmed")}
+                      onClick={() => handleDecision(review.request_id, "confirmed", review.priority)}
                       disabled={resolve.isPending}
                       className="btn-tactile btn-tactile-success text-xs"
                     >
@@ -212,7 +303,7 @@ export function ReviewPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleDecision(review.request_id, "modified")}
+                      onClick={() => handleDecision(review.request_id, "modified", review.priority)}
                       disabled={resolve.isPending}
                       className="btn-tactile btn-tactile-amber text-xs"
                     >
@@ -220,7 +311,7 @@ export function ReviewPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleDecision(review.request_id, "rejected")}
+                      onClick={() => handleDecision(review.request_id, "rejected", review.priority)}
                       disabled={resolve.isPending}
                       className="btn-tactile btn-tactile-danger text-xs"
                     >

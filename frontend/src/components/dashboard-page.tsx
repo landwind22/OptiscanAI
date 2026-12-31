@@ -101,6 +101,10 @@ export function DashboardPage() {
   const slaTarget = modelHealth.data?.sla_target_p99_ms ?? sysInfo.data?.infrastructure.sla_target_p99_ms ?? 500;
   const localReady = sysInfo.data?.local_llm?.reachable;
   const ragReady = sysInfo.data?.offline_rag?.loaded;
+  const asrLoaded = Boolean(sysInfo.data?.voice?.asr_loaded);
+  const ttsLoaded = Boolean(sysInfo.data?.voice?.tts_loaded);
+  const voiceFullReady = asrLoaded && ttsLoaded;
+  const voicePartial = !voiceFullReady && (asrLoaded || ttsLoaded);
 
   return (
     <div className="space-y-5 sm:space-y-6 animate-fade-in">
@@ -187,6 +191,33 @@ export function DashboardPage() {
                 : sysInfo.data.offline_rag?.enabled
                   ? "Not Loaded"
                   : "Disabled"}
+            </span>
+            <span
+              className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full border ${
+                voiceFullReady
+                  ? "bg-teal-50 text-teal-900 border-teal-300"
+                  : sysInfo.data.voice?.enabled
+                    ? "bg-amber-50 text-amber-900 border-amber-300"
+                    : "bg-slate-100 text-slate-700 border-slate-300"
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  voiceFullReady
+                    ? "bg-teal-700"
+                    : sysInfo.data.voice?.enabled
+                      ? "bg-amber-600"
+                      : "bg-slate-500"
+                }`}
+              />
+              Voice:{" "}
+              {voiceFullReady
+                ? `${sysInfo.data.voice?.asr_backend ?? "ASR"} · ${sysInfo.data.voice?.tts_backend ?? "TTS"}`
+                : voicePartial
+                  ? `Partial (${asrLoaded ? sysInfo.data.voice?.asr_backend : sysInfo.data.voice?.tts_backend})`
+                  : sysInfo.data.voice?.enabled
+                    ? "Stub Mode"
+                    : "Disabled"}
             </span>
           </div>
           <Link href="/app/system" className="text-xs font-bold text-teal-800 hover:underline">
@@ -316,7 +347,7 @@ export function DashboardPage() {
               </div>
             ) : sysInfo.data ? (
               <>
-                <ComplianceRow label="EU AI Act (2026)" status={sysInfo.data.compliance.eu_ai_act} />
+                <ComplianceRow label="EU AI Act (2024/1689 · 2026/1744)" status={sysInfo.data.compliance.eu_ai_act} />
                 <ComplianceRow label="FDA SaMD" status={sysInfo.data.compliance.fda_samd} />
                 <ComplianceRow label="Data Governance" status={sysInfo.data.compliance.data_governance} />
                 <ComplianceRow label="Model Cards" status={sysInfo.data.compliance.model_cards} />

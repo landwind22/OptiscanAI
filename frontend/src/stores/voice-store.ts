@@ -91,7 +91,7 @@ interface VoiceState {
 }
 
 const DEFAULT_SETTINGS: VoiceSettings = {
-  language: "en-US",
+  language: "en-ug",
   speechRate: 1.0,
   voiceId: "default",
   vadSensitivity: 0.6,

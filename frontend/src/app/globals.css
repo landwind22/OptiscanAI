@@ -39,7 +39,7 @@
   --success: var(--green-600);
   --success-edge: var(--green-700);
   --info: var(--sky-600);
-  --focus-ring: 0 0 0 2px #ffffff, 0 0 0 4px #0f766e;
+  --focus-ring: 0 0 0 2px #ffffff, 0 0 0 5px #0f766e;
 
   --radius-card: 16px;
   --radius-control: 14px;
@@ -227,100 +227,102 @@ input[type="range"]:focus-visible {
   animation: overlay-in 0.2s ease-out;
 }
 
-.card-medical,
-.card-tactile {
-  background: var(--card-bg);
-  border: 2px solid var(--card-border);
-  border-radius: var(--radius-card);
-  overflow: hidden;
-  box-shadow: 0 2px 0 var(--card-border);
-}
+@layer components {
+  .card-medical,
+  .card-tactile {
+    background: var(--card-bg);
+    border: 2px solid var(--card-border);
+    border-radius: var(--radius-card);
+    overflow: hidden;
+    box-shadow: 0 2px 0 var(--card-border);
+  }
 
-.btn-tactile {
-  --btn-bg: #ffffff;
-  --btn-bg-hover: #f8fafc;
-  --btn-fg: #0f172a;
-  --btn-border: #cbd5e1;
-  --btn-edge: #cbd5e1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  min-height: 44px;
-  padding: 0.625rem 1rem;
-  border-radius: var(--radius-control);
-  border: 2px solid var(--btn-border);
-  background: var(--btn-bg);
-  color: var(--btn-fg);
-  font-weight: 700;
-  font-size: 0.875rem;
-  line-height: 1.25;
-  letter-spacing: 0.01em;
-  box-shadow: 0 4px 0 var(--btn-edge);
-  cursor: pointer;
-  user-select: none;
-  transition: transform 90ms ease, box-shadow 90ms ease, background-color 140ms ease, border-color 140ms ease;
-}
-.btn-tactile:hover:not(:disabled) {
-  background: var(--btn-bg-hover);
-}
-.btn-tactile:active:not(:disabled) {
-  transform: translateY(3px);
-  box-shadow: 0 1px 0 var(--btn-edge);
-}
-.btn-tactile:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-  box-shadow: 0 2px 0 var(--btn-edge);
-}
+  .btn-tactile {
+    --btn-bg: #ffffff;
+    --btn-bg-hover: #f8fafc;
+    --btn-fg: #0f172a;
+    --btn-border: #cbd5e1;
+    --btn-edge: #cbd5e1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 44px;
+    padding: 0.625rem 1rem;
+    border-radius: var(--radius-control);
+    border: 2px solid var(--btn-border);
+    background: var(--btn-bg);
+    color: var(--btn-fg);
+    font-weight: 700;
+    font-size: 0.875rem;
+    line-height: 1.25;
+    letter-spacing: 0.01em;
+    box-shadow: 0 4px 0 var(--btn-edge);
+    cursor: pointer;
+    user-select: none;
+    transition: transform 90ms ease, box-shadow 90ms ease, background-color 140ms ease, border-color 140ms ease;
+  }
+  .btn-tactile:hover:not(:disabled) {
+    background: var(--btn-bg-hover);
+  }
+  .btn-tactile:active:not(:disabled) {
+    transform: translateY(3px);
+    box-shadow: 0 1px 0 var(--btn-edge);
+  }
+  .btn-tactile:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+    box-shadow: 0 2px 0 var(--btn-edge);
+  }
 
-.btn-tactile-primary {
-  --btn-bg: #0f766e;
-  --btn-bg-hover: #0d6860;
-  --btn-fg: #ffffff;
-  --btn-border: #0f766e;
-  --btn-edge: #115e59;
-}
-.btn-tactile-success {
-  --btn-bg: #15803d;
-  --btn-bg-hover: #166534;
-  --btn-fg: #ffffff;
-  --btn-border: #15803d;
-  --btn-edge: #14532d;
-}
-.btn-tactile-amber {
-  --btn-bg: #b45309;
-  --btn-bg-hover: #92400e;
-  --btn-fg: #ffffff;
-  --btn-border: #b45309;
-  --btn-edge: #78350f;
-}
-.btn-tactile-danger {
-  --btn-bg: #dc2626;
-  --btn-bg-hover: #b91c1c;
-  --btn-fg: #ffffff;
-  --btn-border: #dc2626;
-  --btn-edge: #991b1b;
-}
-.btn-tactile-secondary {
-  --btn-bg: #ffffff;
-  --btn-bg-hover: #f1f5f9;
-  --btn-fg: #1e293b;
-  --btn-border: #cbd5e1;
-  --btn-edge: #94a3b8;
-}
+  .btn-tactile-primary {
+    --btn-bg: #0f766e;
+    --btn-bg-hover: #0d6860;
+    --btn-fg: #ffffff;
+    --btn-border: #0f766e;
+    --btn-edge: #115e59;
+  }
+  .btn-tactile-success {
+    --btn-bg: #15803d;
+    --btn-bg-hover: #166534;
+    --btn-fg: #ffffff;
+    --btn-border: #15803d;
+    --btn-edge: #14532d;
+  }
+  .btn-tactile-amber {
+    --btn-bg: #b45309;
+    --btn-bg-hover: #92400e;
+    --btn-fg: #ffffff;
+    --btn-border: #b45309;
+    --btn-edge: #78350f;
+  }
+  .btn-tactile-danger {
+    --btn-bg: #dc2626;
+    --btn-bg-hover: #b91c1c;
+    --btn-fg: #ffffff;
+    --btn-border: #dc2626;
+    --btn-edge: #991b1b;
+  }
+  .btn-tactile-secondary {
+    --btn-bg: #ffffff;
+    --btn-bg-hover: #f1f5f9;
+    --btn-fg: #1e293b;
+    --btn-border: #cbd5e1;
+    --btn-edge: #94a3b8;
+  }
 
-.progress-track-tactile {
-  width: 100%;
-  height: 12px;
-  border-radius: 9999px;
-  background: #e2e8f0;
-  overflow: hidden;
-}
-.progress-fill-tactile {
-  height: 100%;
-  border-radius: 9999px;
-  transition: width 320ms var(--spring-snappy);
+  .progress-track-tactile {
+    width: 100%;
+    height: 12px;
+    border-radius: 9999px;
+    background: #e2e8f0;
+    overflow: hidden;
+  }
+  .progress-fill-tactile {
+    height: 100%;
+    border-radius: 9999px;
+    transition: width 320ms var(--spring-snappy);
+  }
 }
 
 .tabular-nums {
@@ -334,6 +336,17 @@ input[type="range"]:focus-visible {
 }
 .animate-pop-in {
   animation: popIn 240ms var(--spring-snappy);
+}
+
+@keyframes shakeGentle {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-5px); }
+  40% { transform: translateX(5px); }
+  60% { transform: translateX(-3px); }
+  80% { transform: translateX(3px); }
+}
+.animate-shake-gentle {
+  animation: shakeGentle 280ms ease-in-out;
 }
 
 ::selection {

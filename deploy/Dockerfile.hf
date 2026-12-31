@@ -31,10 +31,9 @@ RUN --mount=type=cache,target=/root/.cache/uv \
         torch torchvision \
         --index-url https://download.pytorch.org/whl/cpu
 
-# Install project deps (torch already satisfied, skips re-download)
 COPY pyproject.toml /app/pyproject.toml
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --python /opt/venv/bin/python . && \
+    uv pip install --python /opt/venv/bin/python ".[voice]" && \
     find /opt/venv -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null; \
     find /opt/venv -name "*.pyc" -delete 2>/dev/null; \
     find /opt/venv -type d -name "tests" -exec rm -rf {} + 2>/dev/null; \
@@ -86,7 +85,7 @@ ENV PYTHONUNBUFFERED=1 \
 # Runtime deps + embedded Postgres 15
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates \
-    libglib2.0-0 libgomp1 \
+    libglib2.0-0 libgomp1 espeak-ng \
     nginx supervisor \
     postgresql-15 postgresql-client-15 \
     && rm -rf /var/lib/apt/lists/* \
@@ -118,6 +117,18 @@ RUN chmod +x /usr/local/bin/postgres-bootstrap.sh /usr/local/bin/backend-start.s
 COPY models/model_vignn_rank1.pth ./models/model_vignn_rank1.pth
 COPY weights/fundus_gate.pth ./weights/fundus_gate.pth
 COPY models/triage/triage_model.json ./models/triage/triage_model.json
+
+ARG WHISPER_GGML_URL=https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin
+ARG PIPER_VOICE_URL=https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx
+ARG PIPER_CONFIG_URL=https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json
+RUN mkdir -p /opt/voice-models \
+    && curl -fsSL --retry 3 -o /opt/voice-models/ggml-tiny-q5_1.bin "${WHISPER_GGML_URL}" \
+    && curl -fsSL --retry 3 -o /opt/voice-models/en_US-lessac-medium.onnx "${PIPER_VOICE_URL}" \
+    && curl -fsSL --retry 3 -o /opt/voice-models/en_US-lessac-medium.onnx.json "${PIPER_CONFIG_URL}" \
+    && test "$(stat -c%s /opt/voice-models/ggml-tiny-q5_1.bin)" -gt 20000000 \
+    && test "$(stat -c%s /opt/voice-models/en_US-lessac-medium.onnx)" -gt 30000000 \
+    && test "$(stat -c%s /opt/voice-models/en_US-lessac-medium.onnx.json)" -gt 1000 \
+    && chmod -R a+rX /opt/voice-models
 
 # Non-root user + directories in single layer
 RUN groupadd -r optiscan && useradd -r -g optiscan -d /app -s /sbin/nologin optiscan \
@@ -234,6 +245,12 @@ ENV MODEL_PATH=models/model_vignn_rank1.pth \
     LOCAL_LLM__EMBEDDING_URL=http://127.0.0.1:18082/v1 \
     LOCAL_LLM__EMBEDDING_MODEL=bge-m3-q8_0 \
     OFFLINE_RAG__ENABLED=false \
+    VOICE_FIRST__ENABLED=true \
+    VOICE_FIRST__ASR_BACKEND=whisper_cpp \
+    VOICE_FIRST__ASR_MODEL=ggml-tiny-q5_1 \
+    VOICE_FIRST__ASR_MODEL_PATH=/opt/voice-models/ggml-tiny-q5_1.bin \
+    VOICE_FIRST__TTS_ENGINE=piper \
+    VOICE_FIRST__TTS_MODEL_PATH=/opt/voice-models/en_US-lessac-medium.onnx \
     API_HOST=0.0.0.0 \
     API_PORT=8081
 

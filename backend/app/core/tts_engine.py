@@ -1,29 +1,40 @@
-"""Text-to-Speech engine using local Piper TTS.
-
-Streams audio chunks back through WebSocket. Supports barge-in
-(stop mid-utterance when VAD detects speech).
-"""
+"""Local Text-to-Speech engine supporting Piper ONNX voices and optional llama.cpp GGUF TTS."""
 
 from __future__ import annotations
 
 import asyncio
 import io
 import logging
+import threading
+import wave
 from dataclasses import dataclass
 from pathlib import Path
-from typing import AsyncIterator, Optional
+from typing import Any, AsyncIterator, Optional
 
+import httpx
 import numpy as np
 
 logger = logging.getLogger(__name__)
 
+PiperVoice: Any = None
+_SynthesisConfig: Any = None
 _piper_available = False
 try:
-    import piper
+    from piper_tts import PiperVoice  # type: ignore[import-not-found]
+    from piper_tts import SynthesisConfig as _SynthesisConfig  # type: ignore[import-not-found]
 
     _piper_available = True
 except ImportError:
-    pass
+    try:
+        from piper import PiperVoice  # type: ignore[import-not-found]
+
+        try:
+            from piper import SynthesisConfig as _SynthesisConfig  # type: ignore[import-not-found]
+        except ImportError:
+            pass
+        _piper_available = True
+    except ImportError:
+        pass
 
 
 @dataclass
@@ -33,71 +44,125 @@ class TTSConfig:
     language: str = "en-ug"
     speech_rate: float = 1.0
     sample_rate: int = 22050
-    audio_format: str = "pcm16"  # pcm16 | wav
+    audio_format: str = "pcm16"
     chunk_size_samples: int = 4096
     locale: str = "en"
-    voice: Optional[str] = None
+
+
+def pcm16_to_wav(pcm_bytes: bytes, sample_rate: int) -> bytes:
+    """Wrap raw mono 16-bit PCM frames into a RIFF WAV container."""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(int(sample_rate))
+        wav_file.writeframes(pcm_bytes)
+    return buf.getvalue()
+
+
+def _normalize_speech_url(raw_url: str) -> str:
+    base = raw_url.strip().rstrip("/")
+    if base.endswith("/v1/audio/speech"):
+        return base
+    if base.endswith("/audio/speech"):
+        return base
+    if base.endswith("/v1"):
+        return f"{base}/audio/speech"
+    return f"{base}/v1/audio/speech"
 
 
 class TTSEngine:
-    """Local Piper TTS engine with streaming audio output.
+    """Local Piper TTS engine with optional local GGUF TTS server fallback.
 
     Parameters
     ----------
     model_path : str
-        Path to local Piper ONNX voice model.
-    config_path : str
-        Path to Piper voice config JSON.
+        Path to local Piper ``.onnx`` voice model (matching ``.onnx.json`` beside it).
+    config_path : str | None
+        Optional explicit path to Piper config JSON.
     sample_rate : int
-        Output audio sample rate.
+        Default PCM16 output sample rate.
+    gguf_url : str
+        Optional local OpenAI-compatible server base URL (with or without ``/v1``).
+    engine : str
+        Preferred engine: ``"piper"``, ``"gguf_tts"``, or ``"auto"``.
     """
 
     def __init__(
         self,
-        model_path: str = "models/voice/piper-en-ug.onnx",
+        model_path: str = "models/voice/en_US-lessac-medium.onnx",
         config_path: Optional[str] = None,
         sample_rate: int = 22050,
+        gguf_url: str = "",
+        engine: str = "piper",
     ):
         self._model_path = model_path
         self._config_path = config_path
         self._sample_rate = sample_rate
-        self._voice = None
+        self._gguf_url = gguf_url.strip().rstrip("/")
+        self._preferred_engine = (engine or "piper").lower()
+        self._voice: Any = None
+        self._voice_lock = threading.Lock()
+        self._http_client: Optional[httpx.Client] = None
+        self._backend_name = "stub"
         self._is_speaking = False
         self._cancelled = False
 
+    def fork_for_session(self) -> "TTSEngine":
+        """Create a per-session TTS engine sharing the loaded voice handle and lock."""
+        clone = TTSEngine(
+            model_path=self._model_path,
+            config_path=self._config_path,
+            sample_rate=self._sample_rate,
+            gguf_url=self._gguf_url,
+            engine=self._preferred_engine,
+        )
+        clone._voice = self._voice
+        clone._voice_lock = self._voice_lock
+        clone._backend_name = self._backend_name
+        return clone
+
     def initialize(self) -> None:
-        """Load the local Piper TTS voice model."""
-        if not _piper_available:
-            logger.warning(
-                "piper-tts not installed — TTS running in stub mode. "
-                "Install with: pip install piper-tts"
-            )
+        if self._preferred_engine == "gguf_tts" and self._gguf_url:
+            self._backend_name = "gguf_tts"
+            logger.info("Configured local GGUF TTS endpoint: %s", self._gguf_url)
             return
 
-        model_path = Path(self._model_path)
-        if not model_path.exists():
-            logger.warning("TTS model not found at %s — stub mode", model_path)
-            return
+        if _piper_available and PiperVoice is not None:
+            model_path = Path(self._model_path)
+            if model_path.is_file():
+                try:
+                    if self._config_path and Path(self._config_path).is_file():
+                        self._voice = PiperVoice.load(str(model_path), str(self._config_path))
+                    else:
+                        self._voice = PiperVoice.load(str(model_path))
+                    cfg = getattr(self._voice, "config", None)
+                    sr = getattr(cfg, "sample_rate", None)
+                    if isinstance(sr, int) and sr > 0:
+                        self._sample_rate = sr
+                    self._backend_name = "piper"
+                    logger.info("Piper TTS loaded: %s (%d Hz)", model_path, self._sample_rate)
+                    return
+                except Exception as exc:
+                    logger.error("Failed to load Piper TTS at %s: %s", model_path, exc)
+            else:
+                logger.warning("Piper voice model not found at %s", model_path)
+        else:
+            logger.warning("piper-tts not installed — TTS falling back to GGUF server or stub")
 
-        try:
-            self._voice = piper.PiperVoice.load(str(model_path))
-            logger.info("Piper TTS loaded: %s", model_path)
-        except Exception as e:
-            logger.error("Failed to load Piper TTS: %s", e)
+        if self._gguf_url:
+            self._backend_name = "gguf_tts"
+            logger.info("Configured local GGUF TTS endpoint: %s", self._gguf_url)
 
     async def synthesize_stream(
         self, text: str, config: Optional[TTSConfig] = None
     ) -> AsyncIterator[bytes]:
-        """Synthesize text and yield audio chunks for streaming.
-
-        Supports barge-in: call cancel() to stop mid-utterance.
-        """
-        cfg = config or TTSConfig()
+        cfg = config or TTSConfig(sample_rate=self._sample_rate)
         self._is_speaking = True
         self._cancelled = False
 
         try:
-            audio_data = self._synthesize_full(text, cfg) if self._voice is not None else b""
+            audio_data, out_rate = await asyncio.to_thread(self._synthesize_full, text, cfg)
             if not audio_data:
                 for chunk in self._generate_stub_audio(text, cfg):
                     if self._cancelled:
@@ -108,57 +173,136 @@ class TTSEngine:
 
             chunk_size = cfg.chunk_size_samples * 2
             offset = 0
-
             while offset < len(audio_data) and not self._cancelled:
                 end = min(offset + chunk_size, len(audio_data))
                 chunk_len = end - offset
                 yield audio_data[offset:end]
                 offset = end
-                await asyncio.sleep(chunk_len / (self._sample_rate * 2))
-
+                await asyncio.sleep(chunk_len / (out_rate * 2))
         finally:
             self._is_speaking = False
 
-    def _synthesize_full(self, text: str, cfg: TTSConfig) -> bytes:
-        """Synthesize text to complete PCM16 audio buffer."""
-        if self._voice is None:
-            return b""
+    def synthesize_wav_bytes(self, text: str, config: Optional[TTSConfig] = None) -> bytes:
+        cfg = config or TTSConfig(sample_rate=self._sample_rate)
+        pcm, out_rate = self._synthesize_full(text, cfg)
+        if not pcm:
+            pcm = b"".join(self._generate_stub_audio(text, cfg))
+        return pcm16_to_wav(pcm, out_rate)
 
-        buf = io.BytesIO()
+    def _synthesize_full(self, text: str, cfg: TTSConfig) -> tuple[bytes, int]:
+        if not text.strip():
+            return b"", self._sample_rate
+        if self._preferred_engine == "gguf_tts" and self._gguf_url:
+            pcm, sr = self._synthesize_gguf_server(text, cfg)
+            if pcm:
+                return pcm, sr
+        if self._voice is not None:
+            pcm, sr = self._synthesize_piper(text, cfg)
+            if pcm:
+                return pcm, sr
+        if self._gguf_url:
+            return self._synthesize_gguf_server(text, cfg)
+        return b"", self._sample_rate
+
+    def _synthesize_piper(self, text: str, cfg: TTSConfig) -> tuple[bytes, int]:
+        length_scale = 1.0 / max(cfg.speech_rate, 0.5)
+        out_rate = self._sample_rate
         try:
-            self._voice.synthesize(
-                text,
-                buf,
-                sentence_silence=0.3,
-                length_scale=1.0 / max(cfg.speech_rate, 0.5),
-            )
-        except Exception as e:
-            logger.error("TTS synthesis failed: %s", e)
-            return b""
+            with self._voice_lock:
+                if hasattr(self._voice, "synthesize"):
+                    if _SynthesisConfig is not None:
+                        syn_cfg = _SynthesisConfig(
+                            length_scale=length_scale,
+                            sentence_silence=0.25,
+                        )
+                        chunks = list(self._voice.synthesize(text, syn_config=syn_cfg))
+                    else:
+                        chunks = list(self._voice.synthesize(text))
+                    pcm_parts: list[bytes] = []
+                    for chunk in chunks:
+                        if isinstance(chunk, (bytes, bytearray)):
+                            pcm_parts.append(bytes(chunk))
+                            continue
+                        raw = getattr(chunk, "audio_int16_bytes", None)
+                        if isinstance(raw, (bytes, bytearray)):
+                            pcm_parts.append(bytes(raw))
+                        sr = getattr(chunk, "sample_rate", None)
+                        if isinstance(sr, int) and sr > 0:
+                            out_rate = sr
+                    if pcm_parts:
+                        return b"".join(pcm_parts), out_rate
+                if hasattr(self._voice, "synthesize_wav"):
+                    buf = io.BytesIO()
+                    with wave.open(buf, "wb") as wav_out:
+                        self._voice.synthesize_wav(text, wav_out)
+                    with wave.open(io.BytesIO(buf.getvalue()), "rb") as wav_in:
+                        return wav_in.readframes(wav_in.getnframes()), wav_in.getframerate()
+                return b"", out_rate
+        except Exception as exc:
+            logger.error("Piper TTS synthesis failed: %s", exc)
+            return b"", out_rate
 
-        return buf.getvalue()
+    def _synthesize_gguf_server(self, text: str, cfg: TTSConfig) -> tuple[bytes, int]:
+        url = _normalize_speech_url(self._gguf_url)
+        try:
+            with self._voice_lock:
+                if self._http_client is None or self._http_client.is_closed:
+                    self._http_client = httpx.Client(timeout=30.0)
+                client = self._http_client
+            resp = client.post(
+                url,
+                json={
+                    "input": text,
+                    "speed": max(0.5, min(2.0, float(cfg.speech_rate))),
+                    "response_format": "wav",
+                },
+            )
+            resp.raise_for_status()
+            raw = resp.content
+            if raw[:4] == b"RIFF" and len(raw) >= 44:
+                with wave.open(io.BytesIO(raw), "rb") as wav_in:
+                    channels = wav_in.getnchannels()
+                    width = wav_in.getsampwidth()
+                    sr = wav_in.getframerate()
+                    frames = wav_in.readframes(wav_in.getnframes())
+                if width != 2 or channels < 1 or sr <= 0:
+                    raise ValueError(f"Unsupported TTS WAV format: ch={channels} w={width} sr={sr}")
+                pcm_i16 = np.frombuffer(frames[: len(frames) & ~1], dtype=np.int16)
+                if channels > 1:
+                    usable = (pcm_i16.size // channels) * channels
+                    pcm_i16 = pcm_i16[:usable].reshape(-1, channels).mean(axis=1).astype(np.int16)
+                return pcm_i16.tobytes(), sr
+            return raw[: len(raw) & ~1], self._sample_rate
+        except Exception as exc:
+            logger.error("Local GGUF TTS request failed (%s): %s", url, exc)
+            return b"", self._sample_rate
 
     def _generate_stub_audio(self, text: str, cfg: TTSConfig) -> list[bytes]:
-        """Generate silent audio chunks as a stub when no TTS model is loaded."""
         word_count = max(len(text.split()), 1)
         duration_s = word_count * 0.15 / max(cfg.speech_rate, 0.5)
-        total_samples = int(duration_s * cfg.sample_rate)
+        total_samples = int(duration_s * self._sample_rate)
 
         chunks = []
         remaining = total_samples
         while remaining > 0:
             chunk_samples = min(remaining, cfg.chunk_size_samples)
-            samples = np.random.randint(-10, 10, chunk_samples, dtype=np.int16)
+            samples = np.zeros(chunk_samples, dtype=np.int16)
             chunks.append(samples.tobytes())
             remaining -= chunk_samples
-
         return chunks
 
     def cancel(self) -> None:
-        """Cancel current TTS playback (barge-in)."""
         if self._is_speaking:
             self._cancelled = True
-            logger.debug("TTS playback cancelled (barge-in)")
+
+    def close(self) -> None:
+        with self._voice_lock:
+            if self._http_client is not None:
+                try:
+                    self._http_client.close()
+                except Exception:
+                    pass
+                self._http_client = None
 
     @property
     def is_speaking(self) -> bool:
@@ -166,4 +310,22 @@ class TTSEngine:
 
     @property
     def is_available(self) -> bool:
-        return self._voice is not None
+        return self._voice is not None or bool(self._gguf_url)
+
+    @property
+    def backend_name(self) -> str:
+        if self._preferred_engine == "gguf_tts" and self._gguf_url:
+            return "gguf_tts"
+        if self._voice is not None:
+            return "piper"
+        if self._gguf_url:
+            return "gguf_tts"
+        return "stub"
+
+    @property
+    def sample_rate(self) -> int:
+        return self._sample_rate
+
+    @property
+    def model_path(self) -> str:
+        return self._gguf_url if self.backend_name == "gguf_tts" else Path(self._model_path).name

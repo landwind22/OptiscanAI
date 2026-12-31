@@ -50,6 +50,7 @@ export interface SystemInfo {
     index_backend?: string;
     embed_dim?: number;
   };
+  voice?: VoiceStatus;
   capabilities: {
     explainability_methods: string[];
     clinical_reasoning: boolean;
@@ -59,15 +60,81 @@ export interface SystemInfo {
     drift_detection: boolean;
     local_gguf?: boolean;
     offline_rag?: boolean;
+    local_voice?: boolean;
   };
   compliance: {
     eu_ai_act: string;
+    eu_ai_act_regulation?: string;
     fda_samd: string;
     data_governance: boolean;
     model_cards: boolean;
     fairness_evaluation: boolean;
     prediction_logging: boolean;
   };
+}
+
+export interface VoiceStatus {
+  enabled: boolean;
+  asr_backend: string;
+  asr_loaded: boolean;
+  asr_model: string;
+  tts_backend: string;
+  tts_loaded: boolean;
+  tts_model: string;
+  tts_sample_rate: number;
+  vad_ready: boolean;
+}
+
+export interface VoiceTranscriptionResponse {
+  text: string;
+  language: string;
+  confidence: number;
+  duration_ms: number;
+  backend: string;
+  available: boolean;
+}
+
+export async function fetchVoiceStatus(): Promise<VoiceStatus> {
+  const res = await fetch(`${API_BASE}/api/v1/voice/status`, { credentials: "include" });
+  if (!res.ok) throw new Error("Voice status unavailable");
+  return res.json();
+}
+
+export async function transcribeVoiceAudio(
+  audioBlob: Blob,
+  language = "en",
+): Promise<VoiceTranscriptionResponse> {
+  const form = new FormData();
+  form.append("file", audioBlob, "dictation.wav");
+  form.append("language", language);
+  const res = await apiFetch(`${API_BASE}/api/v1/voice/transcribe`, {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Transcription failed" }));
+    throw new Error(typeof err.detail === "string" ? err.detail : "Transcription failed");
+  }
+  return res.json();
+}
+
+export async function synthesizeVoiceSpeech(
+  text: string,
+  speechRate = 1.0,
+  language = "en-ug",
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const res = await apiFetch(`${API_BASE}/api/v1/voice/synthesize`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, speech_rate: speechRate, language }),
+    signal,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Speech synthesis failed" }));
+    throw new Error(typeof err.detail === "string" ? err.detail : "Speech synthesis failed");
+  }
+  return res.blob();
 }
 
 export async function fetchSystemInfo(): Promise<SystemInfo> {

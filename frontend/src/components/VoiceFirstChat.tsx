@@ -1,19 +1,19 @@
 "use client";
 
-import { useEffect, useRef, useCallback, useMemo, useState } from "react";
-import { useVoiceStore, type VoiceMode, type VoiceMessage } from "@/stores/voice-store";
+import { useEffect, useRef, useCallback, useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { fetchVoiceStatus } from "@/lib/api";
+import { useVoiceStore, type VoiceMode } from "@/stores/voice-store";
 import { useVoiceWebSocket } from "@/hooks/useVoiceWebSocket";
+import { VoiceVisionMode } from "@/components/VoiceVisionMode";
 
-// ── Waveform Canvas ──
-// Renders an animated waveform from Float32Array data. In idle/speaking mode
-// it shows a gentle ambient wave; in listening mode it mirrors the mic input.
-function WaveformCanvas({
-  waveformData,
-  mode,
-}: {
-  waveformData: Float32Array;
-  mode: VoiceMode;
-}) {
+const LANGUAGES = [
+  { code: "en-ug", label: "English (UG)" },
+  { code: "lg", label: "Luganda" },
+  { code: "sw", label: "Swahili" },
+] as const;
+
+function WaveformCanvas({ waveformData, mode }: { waveformData: Float32Array; mode: VoiceMode }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rafRef = useRef<number>(0);
   const phaseRef = useRef(0);
@@ -27,24 +27,25 @@ function WaveformCanvas({
     const draw = () => {
       const dpr = window.devicePixelRatio || 1;
       const rect = canvas.getBoundingClientRect();
-      canvas.width = rect.width * dpr;
-      canvas.height = rect.height * dpr;
-      ctx.scale(dpr, dpr);
+      if (rect.width === 0 || rect.height === 0) {
+        rafRef.current = requestAnimationFrame(draw);
+        return;
+      }
+      const targetW = Math.round(rect.width * dpr);
+      const targetH = Math.round(rect.height * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       const w = rect.width;
       const h = rect.height;
       const centerY = h / 2;
-
       ctx.clearRect(0, 0, w, h);
 
-      // Gradient stroke
-      const gradient = ctx.createLinearGradient(0, 0, w, 0);
-      gradient.addColorStop(0, "rgba(20, 184, 166, 0.3)");
-      gradient.addColorStop(0.5, "rgba(20, 184, 166, 0.9)");
-      gradient.addColorStop(1, "rgba(20, 184, 166, 0.3)");
-
-      ctx.strokeStyle = gradient;
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = mode === "speaking" ? "#0284c7" : mode === "processing" ? "#b45309" : "#0f766e";
+      ctx.lineWidth = 2.5;
       ctx.lineJoin = "round";
       ctx.lineCap = "round";
 
@@ -54,55 +55,21 @@ function WaveformCanvas({
       ctx.beginPath();
       const points = waveformData.length || 128;
       const sliceWidth = w / points;
-
       for (let i = 0; i < points; i++) {
         const x = i * sliceWidth;
-        let amplitude: number;
-
-        if (mode === "listening") {
-          // Mirror mic input
-          amplitude = (waveformData[i] ?? 0) * h * 1.8;
-        } else if (mode === "speaking") {
-          // Synthetic wave for TTS playback
-          const t = phaseRef.current + (i / points) * Math.PI * 4;
-          amplitude = Math.sin(t) * h * 0.18 + Math.sin(t * 2.3) * h * 0.08;
-        } else if (mode === "processing") {
-          // Pulsing sine during processing
-          const t = phaseRef.current * 2 + (i / points) * Math.PI * 6;
-          amplitude = Math.sin(t) * h * 0.06;
-        } else {
-          // Idle: subtle ambient wave
-          const t = phaseRef.current + (i / points) * Math.PI * 2;
-          amplitude = Math.sin(t) * h * 0.04;
-        }
-
-        const y = centerY + amplitude;
+        const amp =
+          mode === "listening"
+            ? (waveformData[i] ?? 0) * h * 1.8
+            : mode === "speaking"
+              ? Math.sin(phaseRef.current + (i / points) * Math.PI * 4) * h * 0.2
+              : mode === "processing"
+                ? Math.sin(phaseRef.current * 2 + (i / points) * Math.PI * 6) * h * 0.08
+                : Math.sin(phaseRef.current + (i / points) * Math.PI * 2) * h * 0.04;
+        const y = centerY + amp;
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
       ctx.stroke();
-
-      // Secondary wave (phase shifted) for depth
-      if (isActive) {
-        ctx.globalAlpha = 0.3;
-        ctx.beginPath();
-        for (let i = 0; i < points; i++) {
-          const x = i * sliceWidth;
-          let amplitude: number;
-          if (mode === "listening") {
-            amplitude = (waveformData[Math.max(0, i - 4)] ?? 0) * h * 1.2;
-          } else {
-            const t = phaseRef.current * 0.8 + (i / points) * Math.PI * 3;
-            amplitude = Math.sin(t) * h * 0.12;
-          }
-          const y = centerY + amplitude;
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
-        ctx.stroke();
-        ctx.globalAlpha = 1;
-      }
-
       rafRef.current = requestAnimationFrame(draw);
     };
 
@@ -110,200 +77,25 @@ function WaveformCanvas({
     return () => cancelAnimationFrame(rafRef.current);
   }, [waveformData, mode]);
 
-  return (
-    <canvas
-      ref={canvasRef}
-      className="w-full h-24 sm:h-32"
-      aria-hidden="true"
-    />
-  );
+  return <canvas ref={canvasRef} className="w-full h-20 sm:h-24" aria-hidden="true" />;
 }
 
-// ── Animated Pulse Rings ──
-function PulseRings({ mode }: { mode: VoiceMode }) {
-  const isActive = mode === "listening" || mode === "speaking";
-  const isProcessing = mode === "processing";
-
-  if (!isActive && !isProcessing) return null;
-
-  const ringColor =
-    mode === "listening"
-      ? "border-teal-400"
-      : mode === "speaking"
-        ? "border-sky-400"
-        : "border-amber-400";
-
-  return (
-    <div className="absolute inset-0 flex items-center justify-center pointer-events-none" aria-hidden="true">
-      <div
-        className={`absolute w-32 h-32 rounded-full ${ringColor} border-2 opacity-30 animate-ping`}
-        style={{ animationDuration: "2s" }}
-      />
-      <div
-        className={`absolute w-48 h-48 rounded-full ${ringColor} border opacity-15 animate-ping`}
-        style={{ animationDuration: "2.5s", animationDelay: "0.5s" }}
-      />
-      {isActive && (
-        <div
-          className={`absolute w-64 h-64 rounded-full ${ringColor} border opacity-10 animate-ping`}
-          style={{ animationDuration: "3s", animationDelay: "1s" }}
-        />
-      )}
-    </div>
-  );
-}
-
-// ── Offline banner ──
-function OfflineBanner({ queueCount }: { queueCount: number }) {
-  const { lastSyncTime, syncStatus } = useVoiceStore();
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
-
-  const lastSyncLabel = useMemo(() => {
-    if (!lastSyncTime) return "Never synced";
-    const diff = now - lastSyncTime;
-    if (diff < 60_000) return "Synced just now";
-    if (diff < 3_600_000) return `Synced ${Math.floor(diff / 60_000)}m ago`;
-    return `Synced ${Math.floor(diff / 3_600_000)}h ago`;
-  }, [lastSyncTime, now]);
-
-  return (
-    <div
-      className="flex items-center justify-between px-4 py-2 bg-amber-500/90 text-white text-xs font-medium"
-      role="status"
-      aria-live="polite"
-    >
-      <div className="flex items-center gap-2">
-        <span className="inline-block w-2 h-2 bg-white rounded-full animate-pulse" />
-        <span>Offline Mode</span>
-      </div>
-      <div className="flex items-center gap-3">
-        {queueCount > 0 && (
-          <span>
-            {queueCount} pending {syncStatus === "syncing" ? "(syncing...)" : ""}
-          </span>
-        )}
-        <span className="opacity-80">{lastSyncLabel}</span>
-      </div>
-    </div>
-  );
-}
-
-// ── Status label ──
-function StatusLabel({ mode }: { mode: VoiceMode }) {
-  const labels: Record<VoiceMode, string> = {
-    idle: "Tap to start",
-    listening: "Listening...",
-    processing: "Thinking...",
-    speaking: "Speaking...",
-  };
-
-  const colors: Record<VoiceMode, string> = {
-    idle: "text-slate-400 dark:text-slate-500",
-    listening: "text-teal-500",
-    processing: "text-amber-500",
-    speaking: "text-sky-500",
-  };
-
-  return (
-    <p
-      className={`text-sm font-medium ${colors[mode]} transition-colors duration-300`}
-      aria-live="polite"
-    >
-      {labels[mode]}
-    </p>
-  );
-}
-
-// ── Message bubble ──
-function MessageBubble({ message }: { message: VoiceMessage }) {
-  const isUser = message.role === "user";
-
-  return (
-    <div className={`flex ${isUser ? "justify-end" : "justify-start"} mb-3`}>
-      <div
-        className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
-          isUser
-            ? "bg-teal-600 text-white rounded-br-sm"
-            : "bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 rounded-bl-sm"
-        }`}
-      >
-        {message.imageDataUrl && (
-          /* eslint-disable-next-line @next/next/no-img-element */
-          <img
-            src={message.imageDataUrl}
-            alt="Captured fundus"
-            width={200}
-            height={150}
-            className="w-full max-w-[200px] h-auto rounded-lg mb-2 object-cover"
-          />
-        )}
-        <p>{message.text}</p>
-        <time
-          className={`block text-[10px] mt-1 ${isUser ? "text-teal-200" : "text-slate-400 dark:text-slate-500"}`}
-        >
-          {new Date(message.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-        </time>
-      </div>
-    </div>
-  );
-}
-
-// ── Sentence-chunked response display ──
-function StreamingResponse({ chunks }: { chunks: string[] }) {
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  // Split accumulated text into sentences for chunked display
-  const sentences = useMemo(() => {
-    const full = chunks.join("");
-    if (!full) return [];
-    return full.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? [full];
-  }, [chunks]);
-
-  // Auto-scroll to bottom
-  useEffect(() => {
-    containerRef.current?.scrollTo({ top: containerRef.current.scrollHeight, behavior: "smooth" });
-  }, [sentences.length]);
-
-  if (sentences.length === 0) return null;
-
-  return (
-    <div
-      ref={containerRef}
-      className="bg-slate-100 dark:bg-slate-800 rounded-2xl rounded-bl-sm px-4 py-3 max-w-[85%] text-sm leading-relaxed text-slate-800 dark:text-slate-200 max-h-40 overflow-y-auto"
-      role="log"
-      aria-label="AI response"
-    >
-      {sentences.map((sentence, i) => (
-        <span
-          key={i}
-          className="animate-fade-in inline"
-          style={{ animationDelay: `${i * 80}ms` }}
-        >
-          {sentence}
-        </span>
-      ))}
-    </div>
-  );
-}
-
-// ── Main Component ──
-export function VoiceFirstChat() {
+function VoiceChatPanel({ onOpenCamera }: { onOpenCamera: () => void }) {
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const voiceStatus = useQuery({
+    queryKey: ["voice-status"],
+    queryFn: fetchVoiceStatus,
+    refetchInterval: 20_000,
+  });
 
   const {
     mode,
     waveformData,
     messages,
     responseChunks,
-    isOffline: storeOffline,
     offlineQueue,
     settings,
-    toggleVoiceVision,
+    updateSettings,
     resetConversation,
   } = useVoiceStore();
 
@@ -311,17 +103,16 @@ export function VoiceFirstChat() {
     isConnected,
     isListening,
     isOffline,
+    lastError,
     partialTranscript,
     startListening,
     stopListening,
   } = useVoiceWebSocket();
 
-  // Auto-scroll conversation
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, responseChunks.length]);
 
-  // ── Mic button handler ──
   const handleMicPress = useCallback(async () => {
     if (mode === "listening" || isListening) {
       stopListening();
@@ -330,158 +121,201 @@ export function VoiceFirstChat() {
     }
   }, [mode, isListening, startListening, stopListening]);
 
-  // Mic button appearance
-  const micButtonClasses = useMemo(() => {
-    const base =
-      "relative flex items-center justify-center w-20 h-20 sm:w-24 sm:h-24 rounded-full transition-all duration-300 focus:outline-none focus-visible:ring-4 focus-visible:ring-teal-400/50";
-    if (mode === "listening") return `${base} bg-teal-500 shadow-lg shadow-teal-500/40 scale-110`;
-    if (mode === "processing") return `${base} bg-amber-500 shadow-lg shadow-amber-500/30 cursor-wait`;
-    if (mode === "speaking") return `${base} bg-sky-500 shadow-lg shadow-sky-500/30`;
-    return `${base} bg-slate-700 dark:bg-slate-600 hover:bg-teal-600 hover:shadow-lg hover:shadow-teal-500/30 active:scale-95`;
+  const micButtonClass = useMemo(() => {
+    if (mode === "listening") return "btn-tactile btn-tactile-primary rounded-full w-20 h-20";
+    if (mode === "processing") return "btn-tactile btn-tactile-amber rounded-full w-20 h-20";
+    if (mode === "speaking") return "btn-tactile btn-tactile-secondary rounded-full w-20 h-20 border-sky-600 text-sky-800";
+    return "btn-tactile btn-tactile-secondary rounded-full w-20 h-20";
   }, [mode]);
 
+  const vs = voiceStatus.data;
+  const asrLabel = voiceStatus.isError ? "offline" : vs?.asr_backend ?? "loading";
+  const ttsLabel = voiceStatus.isError ? "offline" : vs?.tts_backend ?? "loading";
+
   return (
-    <div className="flex flex-col h-dvh bg-white dark:bg-slate-950 text-slate-900 dark:text-white select-none">
-      {/* ── Offline Banner ── */}
-      {(isOffline || storeOffline) && <OfflineBanner queueCount={offlineQueue.length} />}
-
-      {/* ── Header ── */}
-      <header className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-slate-800">
-        <div className="flex items-center gap-3">
-          <div
-            className={`w-2.5 h-2.5 rounded-full ${
-              isConnected ? "bg-emerald-500" : isOffline ? "bg-amber-500" : "bg-red-500"
-            }`}
-            aria-label={isConnected ? "Connected" : isOffline ? "Offline" : "Disconnected"}
-          />
-          <h1 className="text-base font-semibold">OptiscanAI Voice</h1>
+    <div className="space-y-5 animate-fade-in">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Local Voice Assistant</h1>
+          <p className="text-sm text-slate-600 mt-0.5">
+            On-device whisper.cpp speech recognition and Piper neural speech synthesis
+          </p>
         </div>
-        <div className="flex items-center gap-2">
-          {/* Voice-Vision toggle */}
-          <button
-            type="button"
-            onClick={toggleVoiceVision}
-            className="flex items-center justify-center w-10 h-10 rounded-full text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
-            aria-label="Toggle camera mode"
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-5 h-5">
-              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-              <circle cx="12" cy="13" r="4" />
-            </svg>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={onOpenCamera} className="btn-tactile btn-tactile-secondary text-xs">
+            Camera Mode
           </button>
-          {/* Reset conversation */}
-          <button
-            type="button"
-            onClick={resetConversation}
-            className="flex items-center justify-center w-10 h-10 rounded-full text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
-            aria-label="Clear conversation"
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-5 h-5">
-              <polyline points="1 4 1 10 7 10" />
-              <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
-            </svg>
+          <button type="button" onClick={resetConversation} className="btn-tactile btn-tactile-secondary text-xs">
+            Clear Chat
           </button>
         </div>
-      </header>
-
-      {/* ── Conversation Feed ── */}
-      <div
-        className="flex-1 overflow-y-auto px-4 py-4 space-y-1 min-h-0"
-        role="log"
-        aria-label="Voice conversation"
-      >
-        {messages.length === 0 && mode === "idle" && (
-          <div className="flex flex-col items-center justify-center h-full text-center px-4">
-            <div className="w-16 h-16 mb-4 rounded-full bg-teal-50 dark:bg-teal-900/30 flex items-center justify-center">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="w-8 h-8 text-teal-500">
-                <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
-                <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-                <line x1="12" y1="19" x2="12" y2="23" />
-                <line x1="8" y1="23" x2="16" y2="23" />
-              </svg>
-            </div>
-            <p className="text-sm text-slate-500 dark:text-slate-400 max-w-[260px]">
-              Tap the microphone to start a voice conversation about retinal screening
-            </p>
-          </div>
-        )}
-
-        {messages.map((msg) => (
-          <MessageBubble key={msg.id} message={msg} />
-        ))}
-
-        {/* Live streaming response */}
-        {mode === "speaking" && responseChunks.length > 0 && (
-          <div className="flex justify-start mb-3">
-            <StreamingResponse chunks={responseChunks} />
-          </div>
-        )}
-
-        {/* Partial transcript (live) */}
-        {partialTranscript && mode === "listening" && (
-          <div className="flex justify-end mb-3">
-            <div className="max-w-[85%] rounded-2xl rounded-br-sm px-4 py-2.5 text-sm bg-teal-600/60 text-white/80 italic">
-              {partialTranscript}
-            </div>
-          </div>
-        )}
-
-        <div ref={messagesEndRef} />
       </div>
 
-      {/* ── Voice Control Area ── */}
-      <div className="relative flex flex-col items-center pb-8 pt-2 bg-gradient-to-t from-slate-50 dark:from-slate-900 via-slate-50/80 dark:via-slate-900/80 to-transparent">
-        {/* Waveform */}
-        <div className="w-full max-w-md px-4">
-          <WaveformCanvas waveformData={waveformData} mode={mode} />
+      <div className="card-tactile px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full border ${
+              isConnected
+                ? "bg-emerald-50 text-emerald-900 border-emerald-300"
+                : isOffline
+                  ? "bg-amber-50 text-amber-900 border-amber-300"
+                  : "bg-red-50 text-red-900 border-red-300"
+            }`}
+          >
+            <span className={`w-2 h-2 rounded-full ${isConnected ? "bg-emerald-600" : isOffline ? "bg-amber-600" : "bg-red-600"}`} />
+            {isConnected ? "Stream Connected" : isOffline ? `Offline (${offlineQueue.length} queued)` : "Reconnecting"}
+          </span>
+          <span
+            className={`text-xs font-bold px-3 py-1 rounded-full border font-mono ${
+              voiceStatus.isError
+                ? "bg-red-50 text-red-900 border-red-300"
+                : vs?.asr_loaded
+                  ? "bg-teal-50 text-teal-900 border-teal-300"
+                  : "bg-amber-50 text-amber-900 border-amber-300"
+            }`}
+          >
+            ASR: {asrLabel}
+          </span>
+          <span
+            className={`text-xs font-bold px-3 py-1 rounded-full border font-mono ${
+              voiceStatus.isError
+                ? "bg-red-50 text-red-900 border-red-300"
+                : vs?.tts_loaded
+                  ? "bg-sky-50 text-sky-900 border-sky-300"
+                  : "bg-amber-50 text-amber-900 border-amber-300"
+            }`}
+          >
+            TTS: {ttsLabel}
+          </span>
         </div>
 
-        {/* Pulse rings container */}
-        <div className="relative mt-2">
-          <PulseRings mode={mode} />
+        <label className="flex items-center gap-2 text-xs font-bold text-slate-700">
+          <span>Language</span>
+          <select
+            value={settings.language}
+            onChange={(e) => updateSettings({ language: e.target.value })}
+            className="min-h-[38px] rounded-xl border-2 border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-900 focus:border-teal-700"
+          >
+            {LANGUAGES.map((lang) => (
+              <option key={lang.code} value={lang.code}>
+                {lang.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
 
-          {/* Mic button */}
+      {lastError && (
+        <div className="rounded-2xl border-2 border-red-300 bg-red-50 p-3.5 text-xs font-bold text-red-950 animate-shake-gentle" role="alert">
+          {lastError}
+        </div>
+      )}
+
+      <section className="card-tactile flex flex-col min-h-[420px]">
+        <div
+          className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 max-h-[46dvh]"
+          role="log"
+          aria-label="Voice conversation log"
+        >
+          {messages.length === 0 && mode === "idle" && (
+            <div className="py-12 text-center space-y-2">
+              <p className="text-sm font-bold text-slate-800">Ready for local voice screening</p>
+              <p className="text-xs text-slate-600 max-w-sm mx-auto">
+                Tap the microphone button below to dictate patient symptoms using quantized whisper.cpp (GGML).
+                Responses are read back locally using Piper neural TTS.
+              </p>
+            </div>
+          )}
+
+          {messages.map((msg) => (
+            <div key={msg.id} className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}>
+              <div
+                className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed border-2 ${
+                  msg.role === "user"
+                    ? "bg-teal-700 text-white border-teal-800"
+                    : "bg-slate-50 text-slate-900 border-slate-200"
+                }`}
+              >
+                {msg.text}
+              </div>
+            </div>
+          ))}
+
+          {mode === "speaking" && responseChunks.length > 0 && (
+            <div className="flex justify-start">
+              <div className="max-w-[85%] rounded-2xl px-4 py-2.5 text-sm bg-sky-50 text-sky-950 border-2 border-sky-300">
+                {responseChunks.join("")}
+              </div>
+            </div>
+          )}
+
+          {partialTranscript && mode === "listening" && (
+            <div className="flex justify-end">
+              <div className="max-w-[85%] rounded-2xl px-4 py-2 text-xs italic bg-teal-50 text-teal-900 border border-teal-300">
+                {partialTranscript}
+              </div>
+            </div>
+          )}
+          <div ref={messagesEndRef} />
+        </div>
+
+        <div className="border-t-2 border-slate-200 bg-slate-50 p-4 flex flex-col items-center gap-3">
+          <div className="w-full max-w-md">
+            <WaveformCanvas waveformData={waveformData} mode={mode} />
+          </div>
           <button
             type="button"
             onClick={handleMicPress}
             disabled={mode === "processing"}
-            className={micButtonClasses}
-            aria-label={
-              mode === "listening"
-                ? "Stop listening"
-                : mode === "processing"
-                  ? "Processing your request"
-                  : mode === "speaking"
-                    ? "Tap to interrupt"
-                    : "Start voice input"
-            }
+            className={micButtonClass}
+            aria-label={mode === "listening" ? "Stop listening" : "Start voice input"}
             aria-pressed={mode === "listening"}
           >
-            {/* Mic icon */}
             {mode === "processing" ? (
-              <svg className="w-8 h-8 text-white animate-spin" viewBox="0 0 24 24" fill="none">
-                <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="2" strokeDasharray="31.4" strokeDashoffset="10" strokeLinecap="round" />
+              <svg className="w-7 h-7 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                <path className="opacity-90" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
               </svg>
             ) : (
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-8 h-8 text-white">
-                <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
-                <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-                <line x1="12" y1="19" x2="12" y2="23" />
-                <line x1="8" y1="23" x2="16" y2="23" />
+              <svg className="w-7 h-7" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2} aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z" />
+                <path strokeLinecap="round" strokeLinejoin="round" d="M19 10v2a7 7 0 01-14 0v-2M12 19v4m-4 0h8" />
               </svg>
             )}
           </button>
+          <p className="text-xs font-bold text-slate-700" aria-live="polite">
+            {mode === "listening"
+              ? "Listening (16 kHz PCM16) — tap to finish"
+              : mode === "processing"
+                ? "Transcribing locally with whisper.cpp..."
+                : mode === "speaking"
+                  ? "Speaking locally with Piper TTS..."
+                  : "Tap microphone to speak"}
+          </p>
         </div>
-
-        <StatusLabel mode={mode} />
-
-        {/* Settings info bar */}
-        <div className="flex items-center gap-4 mt-2 text-[10px] text-slate-400 dark:text-slate-600">
-          <span>Lang: {settings.language}</span>
-          <span>VAD: {Math.round(settings.vadSensitivity * 100)}%</span>
-          {settings.bargeInEnabled && <span>Barge-in on</span>}
-        </div>
-      </div>
+      </section>
     </div>
   );
+}
+
+export function VoiceFirstChat() {
+  const { voiceVisionState, toggleVoiceVision } = useVoiceStore();
+
+  if (voiceVisionState === "voice-vision") {
+    return (
+      <div className="space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Voice + Camera Screening</h1>
+          <button type="button" onClick={toggleVoiceVision} className="btn-tactile btn-tactile-secondary text-xs">
+            Back to Voice Chat
+          </button>
+        </div>
+        <div className="card-tactile h-[70dvh]">
+          <VoiceVisionMode />
+        </div>
+      </div>
+    );
+  }
+
+  return <VoiceChatPanel onOpenCamera={toggleVoiceVision} />;
 }
