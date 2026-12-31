@@ -55,11 +55,9 @@ jobs:
       - name: Install dependencies
         run: |
           pip install --upgrade pip
-          # Pin black — its default style bumps yearly; a floating install
-          # would reformat the tree out from under the codebase. 26.3.1
-          # matches uv.lock and patches GHSA-3936-cmfr-pm3m. 26.x needs
-          # pathspec>=1.0, kept out of the flwr fork via [tool.uv].conflicts.
-          pip install ruff "black==26.3.1"
+          # Pin black to match pyproject.toml (26.x needs pathspec>=1.0,
+          # kept out of the flwr fork via [tool.uv].conflicts).
+          pip install ruff "black==26.5.1"
           pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[dev]"
 
@@ -167,23 +165,11 @@ jobs:
           # are derived from it inside crane_deploy.py so they need not be
           # stored (or committed) separately.
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          # Agentic-AI provider. Absent/empty -> the backend's LLM layer reports
-          # provider "none" and the agent graph runs deterministic clinical
-          # rules, so a missing secret degrades rather than breaks the deploy.
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
-          # Sunbird cloud voice tier for Ugandan languages. Absent/empty -> the
-          # voice stack stays local-only (whisper/piper), which is the behaviour
-          # before the tier existed. The double underscore is pydantic-settings'
-          # nested delimiter and must survive into the container's env.
-          SUNBIRD__API_TOKEN: ${{ secrets.SUNBIRD__API_TOKEN }}
-          SUNBIRD__FALLBACK_API_TOKEN: ${{ secrets.SUNBIRD__FALLBACK_API_TOKEN }}
-          SUNBIRD__ENABLED: ${{ vars.SUNBIRD__ENABLED }}
-          # Informational account handles, so logs can name which account served
-          # or exhausted its quota. Read from secrets because that is where they
-          # are stored; Actions masks them in logs either way.
-          SUNBIRD__USERNAME: ${{ secrets.SUNBIRD__USERNAME }}
-          SUNBIRD__FALLBACK_USERNAME: ${{ secrets.SUNBIRD__FALLBACK_USERNAME }}
+          LOCAL_LLM__ENABLED: ${{ vars.LOCAL_LLM__ENABLED }}
+          LOCAL_LLM__BASE_URL: ${{ vars.LOCAL_LLM__BASE_URL }}
+          LOCAL_LLM__MODEL: ${{ vars.LOCAL_LLM__MODEL }}
+          LOCAL_LLM__EMBEDDING_URL: ${{ vars.LOCAL_LLM__EMBEDDING_URL }}
+          LOCAL_LLM__EMBEDDING_MODEL: ${{ vars.LOCAL_LLM__EMBEDDING_MODEL }}
           DEPLOY_ONLY: ${{ inputs.deploy_only }}
           REDEPLOY_SHA: ${{ inputs.redeploy_sha }}
         run: |

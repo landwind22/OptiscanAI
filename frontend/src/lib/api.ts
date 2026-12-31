@@ -33,7 +33,6 @@ export interface SystemInfo {
   };
   local_llm?: {
     enabled: boolean;
-    prefer_local: boolean;
     active_provider: string;
     active_model: string;
     reachable: boolean;

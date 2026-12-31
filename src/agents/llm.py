@@ -1,12 +1,10 @@
-"""LLM layer for RetinalAI agents: Local quantized GGUF (llama.cpp) + Gemini fallback.
+"""LLM layer for RetinalAI agents: local quantized GGUF (llama.cpp) + deterministic fallback.
 
 Provider chain:
-    - When ``LOCAL_LLM__ENABLED=true`` and ``LOCAL_LLM__PREFER_LOCAL=true``:
-      Local GGUF (llama.cpp OpenAI-compatible API) -> Gemini -> Deterministic rules
+    - When ``LOCAL_LLM__ENABLED=true`` and ``LOCAL_LLM__BASE_URL`` is set:
+      Local GGUF (llama.cpp OpenAI-compatible API) -> Deterministic rules
     - Otherwise:
-      Gemini -> Local GGUF (if enabled) -> Deterministic rules
-
-Deterministic rules guarantee the system always works with zero LLM connectivity.
+      Deterministic rules
 """
 
 from __future__ import annotations
@@ -18,7 +16,8 @@ import logging
 import re
 import threading
 import time
-from collections import OrderedDict, deque
+import weakref
+from collections import OrderedDict
 from typing import Any
 
 import httpx
@@ -31,13 +30,12 @@ from src.serving.circuit_breaker import (
 
 logger = logging.getLogger(__name__)
 
-_gemini_client = None
-_gemini_ok: bool | None = None
-_local_client: httpx.AsyncClient | None = None
-_local_client_key: tuple[int, str, str, float] | None = None
-_local_semaphores: dict[tuple[int, int], asyncio.Semaphore] = {}
-_active_provider: str = "none"
-_limiter: "_RateLimiter | None" = None
+_local_clients: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, tuple[tuple[str, float], httpx.AsyncClient]
+] = weakref.WeakKeyDictionary()
+_local_semaphores: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[int, asyncio.Semaphore]
+] = weakref.WeakKeyDictionary()
 _response_cache: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
 _state_lock = threading.Lock()
 _cache_hits: int = 0
@@ -52,23 +50,9 @@ def _cfg():
     return settings
 
 
-def _api_key() -> str:
-    raw = _cfg().gemini_api_key
-    return (raw.get_secret_value() if hasattr(raw, "get_secret_value") else str(raw)).strip()
-
-
-def _local_api_key() -> str:
-    raw = _cfg().local_llm.api_key
-    return (raw.get_secret_value() if hasattr(raw, "get_secret_value") else str(raw)).strip()
-
-
 def _local_enabled() -> bool:
     cfg = _cfg().local_llm
     return bool(cfg.enabled and cfg.base_url.strip())
-
-
-def _llm_timeout_ms() -> int:
-    return int(_cfg().llm_timeout_seconds * 1000)
 
 
 def _strip_think_tags(text: str) -> str:
@@ -86,38 +70,37 @@ def _record_llm(provider: str, duration_ms: float, success: bool) -> None:
 
 def _get_breaker(provider: str) -> CircuitBreaker:
     registry = get_circuit_breaker_registry()
-    recovery = 30.0 if provider == "local_gguf" else 60.0
     return registry.get_or_create(
         f"llm_{provider}",
         failure_threshold=3,
-        recovery_timeout_s=recovery,
+        recovery_timeout_s=30.0,
         half_open_max_calls=1,
     )
 
 
 def _get_local_semaphore() -> asyncio.Semaphore:
-    loop_id = id(asyncio.get_running_loop())
+    loop = asyncio.get_running_loop()
     limit = max(1, int(_cfg().local_llm.max_concurrent))
-    key = (loop_id, limit)
-    sem = _local_semaphores.get(key)
-    if sem is None:
-        if len(_local_semaphores) > 8:
-            _local_semaphores.clear()
-        sem = asyncio.Semaphore(limit)
-        _local_semaphores[key] = sem
-    return sem
+    with _state_lock:
+        per_loop = _local_semaphores.get(loop)
+        if per_loop is None:
+            per_loop = {}
+            _local_semaphores[loop] = per_loop
+        sem = per_loop.get(limit)
+        if sem is None:
+            sem = asyncio.Semaphore(limit)
+            per_loop[limit] = sem
+        return sem
 
 
-def _cache_key(chain: list[str], system: str, prompt: str, max_tokens: int) -> str:
-    cfg = _cfg()
+def _cache_key(system: str, prompt: str, max_tokens: int) -> str:
+    cfg = _cfg().local_llm
     raw = json.dumps(
         [
-            chain,
-            cfg.local_llm.model if _local_enabled() else "",
-            cfg.local_llm.base_url if _local_enabled() else "",
-            cfg.local_llm.temperature,
-            cfg.local_llm.disable_thinking,
-            cfg.gemini_model,
+            cfg.model,
+            cfg.base_url,
+            cfg.temperature,
+            cfg.disable_thinking,
             system,
             prompt,
             max_tokens,
@@ -161,178 +144,70 @@ def _cache_put(key: str, value: dict[str, Any]) -> None:
             _response_cache.popitem(last=False)
 
 
-class _RateLimiter:
-
-    def __init__(self, rpm: int) -> None:
-        self._rpm = rpm
-        self._calls: deque[float] = deque()
-        self._lock = asyncio.Lock()
-
-    async def acquire(self) -> None:
-        if self._rpm <= 0:
-            return
-        async with self._lock:
-            while True:
-                now = time.monotonic()
-                while self._calls and now - self._calls[0] >= 60.0:
-                    self._calls.popleft()
-                if len(self._calls) < self._rpm:
-                    self._calls.append(now)
-                    return
-                wait = 60.0 - (now - self._calls[0])
-                logger.debug("Gemini RPM cap reached — waiting %.1fs", wait)
-                await asyncio.sleep(wait)
-
-
-def _output_budget(max_tokens: int) -> int:
-    s = _cfg()
-    return max(max_tokens + s.gemini_thinking_headroom, s.gemini_min_output_tokens)
-
-
 def get_fallback_chain() -> list[str]:
-    s = _cfg()
-    chain: list[str] = []
-    if _local_enabled() and s.local_llm.prefer_local:
-        chain.append("local_gguf")
-        if _api_key():
-            chain.append("gemini")
-    else:
-        if _api_key():
-            chain.append("gemini")
-        if _local_enabled():
-            chain.append("local_gguf")
-    chain.append("deterministic_rules")
-    return chain
-
-
-def get_model() -> str:
-    _init_providers()
-    s = _cfg()
-    if _active_provider == "local_gguf":
-        return s.local_llm.model
-    if _active_provider == "gemini":
-        return s.gemini_model
-    return "deterministic_fallback"
+    if _local_enabled():
+        return ["local_gguf", "deterministic_rules"]
+    return ["deterministic_rules"]
 
 
 def get_provider() -> str:
-    _init_providers()
-    return _active_provider
+    return "local_gguf" if _local_enabled() else "none"
+
+
+def get_model() -> str:
+    if _local_enabled():
+        return _cfg().local_llm.model
+    return "deterministic_fallback"
 
 
 def _get_local_client() -> httpx.AsyncClient:
-    global _local_client, _local_client_key
     cfg = _cfg().local_llm
-    loop_id = id(asyncio.get_running_loop())
+    loop = asyncio.get_running_loop()
     base_url = cfg.base_url.rstrip("/")
-    api_key = _local_api_key()
     timeout_s = float(cfg.timeout_seconds)
-    desired_key = (loop_id, base_url, api_key, timeout_s)
-    if _local_client is None or _local_client.is_closed or _local_client_key != desired_key:
-        old = _local_client
-        if old is not None and not old.is_closed:
-            try:
-                asyncio.get_running_loop().create_task(old.aclose())
-            except RuntimeError:
-                pass
-        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-        _local_client = httpx.AsyncClient(
+    desired_key = (base_url, timeout_s)
+    with _state_lock:
+        entry = _local_clients.get(loop)
+        if entry is not None:
+            key, client = entry
+            if not client.is_closed and key == desired_key:
+                return client
+            if not client.is_closed:
+                loop.create_task(client.aclose())
+        client = httpx.AsyncClient(
             base_url=base_url,
-            headers=headers,
             timeout=timeout_s,
         )
-        _local_client_key = desired_key
-    return _local_client
-
-
-def _resolve_active_provider() -> str:
-    s = _cfg()
-    local_on = _local_enabled()
-    gem_on = bool(_gemini_ok and _gemini_client is not None)
-    if local_on and s.local_llm.prefer_local:
-        return "local_gguf"
-    if gem_on:
-        return "gemini"
-    if local_on:
-        return "local_gguf"
-    return "none"
-
-
-def _init_providers() -> None:
-    global _gemini_client, _gemini_ok, _active_provider, _limiter
-
-    if _gemini_ok is not None:
-        _active_provider = _resolve_active_provider()
-        return
-
-    s = _cfg()
-    key = _api_key()
-    if not key:
-        _gemini_ok = False
-        _active_provider = _resolve_active_provider()
-        if _active_provider == "local_gguf":
-            logger.info(
-                "Local GGUF provider enabled (model=%s, url=%s); no GEMINI_API_KEY",
-                s.local_llm.model,
-                s.local_llm.base_url,
-            )
-        else:
-            logger.info("No LLM provider configured — agents use deterministic fallback")
-        return
-
-    try:
-        from google import genai
-        from google.genai import types
-
-        _gemini_client = genai.Client(
-            api_key=key,
-            http_options=types.HttpOptions(timeout=_llm_timeout_ms()),
-        )
-        _limiter = _RateLimiter(s.gemini_rpm)
-        _gemini_ok = True
-        _active_provider = _resolve_active_provider()
-        logger.info(
-            "LLM providers ready (primary=%s, gemini_model=%s, local_model=%s)",
-            _active_provider,
-            s.gemini_model,
-            s.local_llm.model if _local_enabled() else "disabled",
-        )
-    except Exception as e:
-        logger.warning("Gemini init failed: %s", e)
-        _gemini_ok = False
-        _active_provider = _resolve_active_provider()
+        _local_clients[loop] = (desired_key, client)
+        return client
 
 
 def reset_providers() -> None:
     """Drop cached clients, semaphores, breakers, and response cache."""
-    global _gemini_client, _gemini_ok, _local_client, _local_client_key
-    global _active_provider, _limiter, _cache_hits, _cache_misses
-    client = _local_client
-    if client is not None and not client.is_closed:
-        try:
-            loop = asyncio.get_running_loop()
-            loop.create_task(client.aclose())
-        except RuntimeError:
-            pass
-    _gemini_client = None
-    _gemini_ok = None
-    _local_client = None
-    _local_client_key = None
-    _local_semaphores.clear()
-    _active_provider = "none"
-    _limiter = None
-    _response_cache.clear()
-    _cache_hits = 0
-    _cache_misses = 0
-    for name in ("local_gguf", "gemini"):
-        cb = get_circuit_breaker_registry().get(f"llm_{name}")
-        if cb is not None:
-            cb.reset()
+    global _cache_hits, _cache_misses
+    try:
+        running_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        running_loop = None
+    with _state_lock:
+        if running_loop is not None:
+            entry = _local_clients.pop(running_loop, None)
+            if entry is not None and not entry[1].is_closed:
+                running_loop.create_task(entry[1].aclose())
+        _local_clients.clear()
+        _local_semaphores.clear()
+        _response_cache.clear()
+        _cache_hits = 0
+        _cache_misses = 0
+        registry = get_circuit_breaker_registry()
+        for name in ("llm_local_gguf", "local_llm_agent"):
+            cb = registry.get(name)
+            if cb is not None:
+                cb.reset()
 
 
 def is_available() -> bool:
-    _init_providers()
-    return _active_provider != "none"
+    return _local_enabled()
 
 
 def _health_url(openai_url: str) -> str:
@@ -390,25 +265,17 @@ async def check_embedding_health(timeout_s: float = 2.0) -> dict[str, Any]:
 
 def get_runtime_status() -> dict[str, Any]:
     with _state_lock:
-        _init_providers()
         registry = get_circuit_breaker_registry()
-        breakers = {}
-        for name in ("local_gguf", "gemini"):
-            cb = registry.get(f"llm_{name}")
-            breakers[name] = (
-                cb.get_status() if cb is not None else {"name": f"llm_{name}", "state": "closed"}
+        cb = registry.get("llm_local_gguf")
+        breakers = {
+            "local_gguf": (
+                cb.get_status() if cb is not None else {"name": "llm_local_gguf", "state": "closed"}
             )
+        }
+        provider = get_provider()
         return {
-            "active_provider": _active_provider,
-            "active_model": (
-                _cfg().local_llm.model
-                if _active_provider == "local_gguf"
-                else (
-                    _cfg().gemini_model
-                    if _active_provider == "gemini"
-                    else "deterministic_fallback"
-                )
-            ),
+            "active_provider": provider,
+            "active_model": get_model(),
             "fallback_chain": get_fallback_chain(),
             "circuit_breakers": breakers,
             "cache": {
@@ -446,50 +313,41 @@ async def invoke(
     max_tokens: int = 1024,
     tools: list[dict] | None = None,
 ) -> dict[str, Any]:
-    """Invoke the configured LLM chain with circuit breakers, semaphore, TTL cache, and fallback."""
-    _init_providers()
-    s = _cfg()
-
-    order = (
-        ("local_gguf", "gemini")
-        if (_local_enabled() and s.local_llm.prefer_local)
-        else ("gemini", "local_gguf")
-    )
+    """Invoke the local GGUF LLM with circuit breaker, semaphore, TTL cache, and fallback."""
+    if not _local_enabled():
+        return {
+            "text": "",
+            "tool_calls": [],
+            "model": "deterministic_fallback",
+            "provider": "none",
+            "fallback": True,
+        }
 
     cache_key: str | None = None
     if not tools:
-        cache_key = _cache_key(list(order), system, prompt, max_tokens)
+        cache_key = _cache_key(system, prompt, max_tokens)
         cached = _cache_get(cache_key)
         if cached is not None:
             return cached
 
-    for provider in order:
-        if provider == "local_gguf" and not _local_enabled():
-            continue
-        if provider == "gemini" and not (_gemini_ok and _gemini_client is not None):
-            continue
+    breaker = _get_breaker("local_gguf")
+    if breaker.state == CircuitState.OPEN:
+        logger.warning("Circuit breaker OPEN for local_gguf — falling back to deterministic rules")
+    else:
 
-        breaker = _get_breaker(provider)
-        if breaker.state == CircuitState.OPEN:
-            logger.warning("Circuit breaker OPEN for %s — skipping to next provider", provider)
-            continue
-
-        async def _run_provider(prov: str = provider) -> dict[str, Any]:
-            if prov == "local_gguf":
-                res = await _invoke_local_gguf(prompt, system, max_tokens, tools)
-            else:
-                res = await _invoke_gemini(prompt, system, max_tokens, tools)
+        async def _run_local() -> dict[str, Any]:
+            res = await _invoke_local_gguf(prompt, system, max_tokens, tools)
             if res["fallback"]:
-                raise RuntimeError(res.get("error") or f"{prov}_fallback")
+                raise RuntimeError(res.get("error") or "local_gguf_fallback")
             return res
 
         try:
-            result = await breaker.call(_run_provider)
+            result = await breaker.call(_run_local)
             if cache_key is not None and not result["fallback"]:
                 _cache_put(cache_key, result)
             return result
         except Exception as exc:
-            logger.info("%s call failed (%s), continuing fallback chain", provider, exc)
+            logger.info("local_gguf call failed (%s), falling back to deterministic rules", exc)
 
     return {
         "text": "",
@@ -631,107 +489,6 @@ async def _invoke_local_gguf(
             "tool_calls": [],
             "model": cfg.model,
             "provider": "local_gguf",
-            "fallback": True,
-            "error": str(e),
-        }
-
-
-def _to_gemini_tools(tools: list[dict]) -> list:
-    from google.genai import types
-
-    declarations = []
-    for tool in tools:
-        schema = tool.get("parameters") or tool.get("input_schema") or {}
-        declarations.append(
-            types.FunctionDeclaration(
-                name=tool["name"],
-                description=tool.get("description", ""),
-                parameters=schema,
-            )
-        )
-    return [types.Tool(function_declarations=declarations)]
-
-
-async def _invoke_gemini(
-    prompt: str, system: str, max_tokens: int, tools: list[dict] | None
-) -> dict[str, Any]:
-    from google.genai import types
-
-    s = _cfg()
-    model = s.gemini_model
-    t0 = time.perf_counter()
-    try:
-        config: dict[str, Any] = {
-            "system_instruction": system,
-            "max_output_tokens": _output_budget(max_tokens),
-            "temperature": s.gemini_temperature,
-            "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True),
-        }
-        if tools:
-            config["tools"] = _to_gemini_tools(tools)
-
-        if _limiter is not None:
-            await _limiter.acquire()
-
-        response = await _gemini_client.aio.models.generate_content(
-            model=model,
-            contents=prompt,
-            config=types.GenerateContentConfig(**config),
-        )
-        elapsed_ms = (time.perf_counter() - t0) * 1000
-
-        text = (response.text or "").strip()
-        tool_calls = [
-            {"id": fc.id or fc.name, "name": fc.name, "input": dict(fc.args or {})}
-            for fc in (response.function_calls or [])
-        ]
-
-        candidates = response.candidates or []
-        finish = getattr(candidates[0], "finish_reason", None) if candidates else None
-        if finish is not None and str(finish).endswith("MAX_TOKENS") and not tool_calls:
-            logger.warning(
-                "Gemini response truncated (finish_reason=MAX_TOKENS, %d chars) — "
-                "raise gemini_thinking_headroom; discarding partial output",
-                len(text),
-            )
-            _record_llm("gemini", elapsed_ms, False)
-            return {
-                "text": "",
-                "tool_calls": [],
-                "model": model,
-                "provider": "gemini",
-                "fallback": True,
-                "error": "max_tokens_truncation",
-            }
-
-        usage = {}
-        if response.usage_metadata:
-            um = response.usage_metadata
-            usage = {
-                "input_tokens": um.prompt_token_count,
-                "output_tokens": um.candidates_token_count,
-                "thinking_tokens": getattr(um, "thoughts_token_count", None),
-            }
-
-        _record_llm("gemini", elapsed_ms, True)
-        return {
-            "text": text,
-            "tool_calls": tool_calls,
-            "model": response.model_version or model,
-            "provider": "gemini",
-            "fallback": False,
-            "usage": usage,
-            "latency_ms": round(elapsed_ms, 2),
-        }
-    except Exception as e:
-        elapsed_ms = (time.perf_counter() - t0) * 1000
-        _record_llm("gemini", elapsed_ms, False)
-        logger.warning("Gemini API error: %s: %s", type(e).__name__, e)
-        return {
-            "text": "",
-            "tool_calls": [],
-            "model": "",
-            "provider": "gemini",
             "fallback": True,
             "error": str(e),
         }

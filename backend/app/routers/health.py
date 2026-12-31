@@ -72,7 +72,6 @@ async def readiness():
                 content={"status": "degraded", "model_loaded": True, "database_ready": False},
             )
 
-    from backend.app.core.sunbird_client import account_summary
     from src.agents import llm as agent_llm
 
     runtime = await asyncio.to_thread(agent_llm.get_runtime_status)
@@ -82,7 +81,6 @@ async def readiness():
         "database_ready": db_ready,
         "local_llm_enabled": settings.local_llm.enabled,
         "offline_rag_enabled": settings.offline_rag.enabled,
-        "sunbird_accounts": account_summary(),
         "circuit_breakers": {
             k: v.get("state", "closed") for k, v in runtime["circuit_breakers"].items()
         },

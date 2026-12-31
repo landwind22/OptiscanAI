@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reads LOCAL_LLM__EMBEDDING_URL/MODEL/API_KEY and OFFLINE_RAG__* settings to write
+"""Reads LOCAL_LLM__EMBEDDING_URL/MODEL and OFFLINE_RAG__* settings to write
 passages.json, embeddings.npy, optional index.faiss, and a versioned bundle tarball."""
 
 from __future__ import annotations
@@ -109,11 +109,8 @@ def build_passages() -> list[dict]:
 
 def embed_passages(passages: list[dict], embed_url: str, model: str) -> np.ndarray:
     url = f"{embed_url.rstrip('/')}/embeddings"
-    raw = settings.local_llm.api_key
-    key = (raw.get_secret_value() if hasattr(raw, "get_secret_value") else str(raw)).strip()
-    headers = {"Authorization": f"Bearer {key}"} if key else {}
     vectors: list[np.ndarray] = []
-    with httpx.Client(timeout=30.0, headers=headers) as client:
+    with httpx.Client(timeout=30.0) as client:
         for p in passages:
             resp = client.post(url, json={"model": model, "input": p["text"][:2048]})
             resp.raise_for_status()

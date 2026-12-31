@@ -1,12 +1,6 @@
-# Pinned project name so it stays stable regardless of the compose file's
-# location (the file lives in deploy/, so the default would otherwise be "deploy").
 name: optiscan
 
 services:
-  # ─── Postgres sidecar (Option 2 — production-ready) ─────────────────────────
-  # Decoupled DB lifecycle from the app: restart, scale, back up independently.
-  # See docs/23-billing-platform.md § 14 for the alternative shapes (embedded /
-  # managed) and for migration runbooks.
   postgres:
     image: postgres:16-alpine
     container_name: retinal-postgres
@@ -17,8 +11,6 @@ services:
       - PGDATA=/var/lib/postgresql/data/pgdata
     volumes:
       - optiscan-pgdata:/var/lib/postgresql/data
-    # Bound to host loopback so devs can `psql` directly during debugging.
-    # Drop the `127.0.0.1:` prefix to expose for remote access (NOT recommended).
     ports:
       - "127.0.0.1:5432:5432"
     healthcheck:
@@ -29,7 +21,69 @@ services:
       start_period: 15s
     restart: unless-stopped
 
-  # GPU API backend (supports quantized models + offline RAG)
+  llama-chat:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    container_name: retinal-llama-chat
+    profiles: [local-llm]
+    command:
+      - -m
+      - /models/${LOCAL_LLM__MODEL_FILE:-Qwen3-8B-Q4_K_M.gguf}
+      - --alias
+      - ${LOCAL_LLM__MODEL:-Qwen3-8B-Q4_K_M}
+      - --host
+      - 0.0.0.0
+      - --port
+      - "18081"
+      - -c
+      - "4096"
+      - -np
+      - "1"
+      - --reasoning
+      - "off"
+    ports:
+      - "127.0.0.1:18081:18081"
+    volumes:
+      - ${LOCAL_GGUF_DIR:-../models/gguf}:/models:ro
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:18081/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
+  llama-embed:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    container_name: retinal-llama-embed
+    profiles: [local-llm]
+    command:
+      - -m
+      - /models/${LOCAL_LLM__EMBEDDING_MODEL_FILE:-bge-m3-q8_0.gguf}
+      - --alias
+      - ${LOCAL_LLM__EMBEDDING_MODEL:-bge-m3-q8_0}
+      - --embeddings
+      - --pooling
+      - cls
+      - --host
+      - 0.0.0.0
+      - --port
+      - "18082"
+      - -c
+      - "1024"
+      - -np
+      - "2"
+    ports:
+      - "127.0.0.1:18082:18082"
+    volumes:
+      - ${LOCAL_GGUF_DIR:-../models/gguf}:/models:ro
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:18082/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
   api:
     image: landwind/optiscan-ai:latest
     build:
@@ -45,7 +99,13 @@ services:
       - CUDA_VISIBLE_DEVICES=0
       - FUNDUS_GATE__ENABLED=true
       - FUNDUS_GATE__MODEL_PATH=weights/fundus_gate.pth
-      # Phase 5: Offline + Quantization (opt-in)
+      - TRIAGE_MODEL_PATH=models/triage/triage_model.json
+      - TRIAGE_MODEL_ENABLED=true
+      - LOCAL_LLM__ENABLED=${LOCAL_LLM__ENABLED:-false}
+      - LOCAL_LLM__BASE_URL=${LOCAL_LLM__BASE_URL:-http://llama-chat:18081/v1}
+      - LOCAL_LLM__MODEL=${LOCAL_LLM__MODEL:-Qwen3-8B-Q4_K_M}
+      - LOCAL_LLM__EMBEDDING_URL=${LOCAL_LLM__EMBEDDING_URL:-http://llama-embed:18082/v1}
+      - LOCAL_LLM__EMBEDDING_MODEL=${LOCAL_LLM__EMBEDDING_MODEL:-bge-m3-q8_0}
       - OFFLINE_RAG__ENABLED=${OFFLINE_RAG__ENABLED:-false}
       - OFFLINE_RAG__INDEX_DIR=data/offline_rag/index
       - OFFLINE_RAG__BUNDLES_DIR=data/offline_rag/bundles
@@ -53,22 +113,14 @@ services:
       - QUANTIZATION__ACTIVE_FORMAT=${QUANTIZATION__ACTIVE_FORMAT:-}
       - QUANTIZATION__TORCH_COMPILE_ENABLED=${QUANTIZATION__TORCH_COMPILE_ENABLED:-false}
       - VOICE_FIRST__ENABLED=${VOICE_FIRST__ENABLED:-false}
-      # Phase 3: Uganda ecosystem (opt-in)
-      - DHIS2__ENABLED=${DHIS2__ENABLED:-false}
-      - DHIS2__BASE_URL=${DHIS2__BASE_URL:-}
-      - MOBILE_MONEY__ENABLED=${MOBILE_MONEY__ENABLED:-false}
-      - AFRICASTALKING__ENABLED=${AFRICASTALKING__ENABLED:-false}
-      # Phase 4: Federated + Multimodal (opt-in)
       - FEDERATED__ENABLED=${FEDERATED__ENABLED:-false}
       - MULTIMODAL__ENABLED=${MULTIMODAL__ENABLED:-false}
-      # Phase 6: Subscription billing — points the app at the sidecar Postgres
       - DATABASE__ENABLED=${DATABASE__ENABLED:-true}
       - DATABASE__URL=postgresql+asyncpg://${POSTGRES_USER:-optiscan}:${POSTGRES_PASSWORD:-optiscan}@postgres:5432/${POSTGRES_DB:-optiscan}
       - BILLING__ENABLED=${BILLING__ENABLED:-true}
       - AUTH_ENABLED=${AUTH_ENABLED:-true}
       - JWT_SECRET=${JWT_SECRET:?set JWT_SECRET in .env}
       - PUBLIC_APP_URL=${PUBLIC_APP_URL:-https://www.optiscan.makstartup.com}
-      # Suppress the in-container Postgres now that we have a sidecar
       - EMBEDDED_POSTGRES__ENABLED=false
       - POSTGRES_HOST=postgres
       - POSTGRES_PORT=5432
@@ -96,9 +148,8 @@ services:
       start_period: 40s
     restart: unless-stopped
 
-  # CPU-only variant
   api-cpu:
-    image: landwind/optiscan-ai:latest
+    image: landwind/optiscan-ai:cpu
     build:
       context: ..
       dockerfile: deploy/Dockerfile.cpu
@@ -109,7 +160,16 @@ services:
     environment:
       - MODEL_PATH=models/model_vignn_rank1.pth
       - CUDA_VISIBLE_DEVICES=-1
-      # Sidecar-Postgres wiring (same defaults as the GPU api service)
+      - TRIAGE_MODEL_PATH=models/triage/triage_model.json
+      - TRIAGE_MODEL_ENABLED=true
+      - LOCAL_LLM__ENABLED=${LOCAL_LLM__ENABLED:-false}
+      - LOCAL_LLM__BASE_URL=${LOCAL_LLM__BASE_URL:-http://llama-chat:18081/v1}
+      - LOCAL_LLM__MODEL=${LOCAL_LLM__MODEL:-Qwen3-8B-Q4_K_M}
+      - LOCAL_LLM__EMBEDDING_URL=${LOCAL_LLM__EMBEDDING_URL:-http://llama-embed:18082/v1}
+      - LOCAL_LLM__EMBEDDING_MODEL=${LOCAL_LLM__EMBEDDING_MODEL:-bge-m3-q8_0}
+      - OFFLINE_RAG__ENABLED=${OFFLINE_RAG__ENABLED:-false}
+      - OFFLINE_RAG__INDEX_DIR=data/offline_rag/index
+      - OFFLINE_RAG__BUNDLES_DIR=data/offline_rag/bundles
       - DATABASE__ENABLED=${DATABASE__ENABLED:-true}
       - DATABASE__URL=postgresql+asyncpg://${POSTGRES_USER:-optiscan}:${POSTGRES_PASSWORD:-optiscan}@postgres:5432/${POSTGRES_DB:-optiscan}
       - BILLING__ENABLED=${BILLING__ENABLED:-true}
@@ -125,12 +185,10 @@ services:
         condition: service_healthy
     volumes:
       - ../models:/app/models
+      - ../weights:/app/weights
+      - ../data/offline_rag:/app/data/offline_rag
     restart: unless-stopped
 
-  # Hugging Face Spaces build (local test before pushing)
-  # CPU-only: mirrors the HF Spaces free-tier environment.
-  # HF doesn't support sidecar containers, so this profile keeps the embedded
-  # Postgres path active. SaaS billing is OFF here by default.
   hf:
     build:
       context: ..
@@ -145,6 +203,7 @@ services:
       - DEVICE=cpu
       - FUNDUS_GATE__ENABLED=true
       - FUNDUS_GATE__MODEL_PATH=weights/fundus_gate.pth
+      - TRIAGE_MODEL_ENABLED=true
       - DATABASE__ENABLED=${HF_DATABASE__ENABLED:-false}
       - BILLING__ENABLED=${HF_BILLING__ENABLED:-false}
       - EMBEDDED_POSTGRES__ENABLED=${HF_EMBEDDED_POSTGRES__ENABLED:-true}
@@ -160,18 +219,15 @@ services:
     restart: unless-stopped
 
 volumes:
-  # Persistent Postgres data — survives `docker compose down`,
-  # removed by `docker compose down -v`.
   optiscan-pgdata:
 
-# Usage (run from the repo root; the compose file lives in deploy/):
-#   docker compose -f deploy/docker-compose.yml up -d              # GPU api + sidecar Postgres
-#   docker compose -f deploy/docker-compose.yml --profile cpu up   # CPU api + sidecar Postgres
-#   docker compose -f deploy/docker-compose.yml --profile hf up    # HF Spaces (full stack on 7860, no sidecar)
-#   docker compose -f deploy/docker-compose.yml exec postgres psql -U optiscan optiscan   # direct DB access
-#   docker compose -f deploy/docker-compose.yml logs -f
+# Usage (run from repo root):
+#   docker compose -f deploy/docker-compose.yml up -d
+#   docker compose -f deploy/docker-compose.yml --profile local-llm up -d
+#   docker compose -f deploy/docker-compose.yml --profile cpu --profile local-llm up -d
+#   docker compose -f deploy/docker-compose.yml --profile hf up
 #
 # Required .env entries (see .env.example):
-#   JWT_SECRET=…                       # generate with: openssl rand -hex 32
-#   POSTGRES_PASSWORD=…                # any strong password
-#   PUBLIC_APP_URL=https://www.optiscan.makstartup.com
+#   JWT_SECRET=...
+#   POSTGRES_PASSWORD=...
+#   LOCAL_GGUF_DIR=/path/to/dir/with/gguf/models   # for --profile local-llm

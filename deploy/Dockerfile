@@ -300,8 +300,16 @@ stopsignal=QUIT
 SUPER
 
 ENV MODEL_PATH=models/model_vignn_rank1.pth \
+    FUNDUS_GATE__ENABLED=true \
+    FUNDUS_GATE__MODEL_PATH=weights/fundus_gate.pth \
     TRIAGE_MODEL_PATH=models/triage/triage_model.json \
     TRIAGE_MODEL_ENABLED=true \
+    LOCAL_LLM__ENABLED=false \
+    LOCAL_LLM__BASE_URL=http://127.0.0.1:18081/v1 \
+    LOCAL_LLM__MODEL=Qwen3-8B-Q4_K_M \
+    LOCAL_LLM__EMBEDDING_URL=http://127.0.0.1:18082/v1 \
+    LOCAL_LLM__EMBEDDING_MODEL=bge-m3-q8_0 \
+    OFFLINE_RAG__ENABLED=false \
     DATABASE__ENABLED=true \
     EMBEDDED_POSTGRES__ENABLED=true \
     DATABASE__URL="postgresql+asyncpg://optiscan:optiscan@127.0.0.1:5432/optiscan" \

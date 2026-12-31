@@ -11,9 +11,8 @@ import numpy as np
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from pydantic import SecretStr
 
-from backend.app.core.config import Settings, settings
+from backend.app.core.config import LocalLLMSettings, Settings, settings
 from backend.app.core.voice_pipeline import create_pipeline
 from backend.app.core.voice_screening_session import VoiceScreeningSession
 from backend.app.middleware.load_shedder import EventLoopLagMonitor, EventLoopLoadShedderMiddleware
@@ -29,13 +28,11 @@ from src.narrator.guided_narrator import ClinicalGuardrailEngine, GuidedClinical
 @pytest.fixture
 def isolated_llm_cfg(monkeypatch):
     monkeypatch.setattr(settings.local_llm, "enabled", False)
-    monkeypatch.setattr(settings.local_llm, "prefer_local", True)
     monkeypatch.setattr(settings.local_llm, "base_url", "http://127.0.0.1:18081/v1")
     monkeypatch.setattr(settings.local_llm, "model", "Qwen3-8B-Q4_K_M")
     monkeypatch.setattr(settings.local_llm, "disable_thinking", True)
     monkeypatch.setattr(settings.local_llm, "cache_ttl_seconds", 300)
     monkeypatch.setattr(settings.local_llm, "cache_max_entries", 16)
-    monkeypatch.setattr(settings, "gemini_api_key", SecretStr(""))
     llm.reset_providers()
     yield settings
     llm.reset_providers()
@@ -53,12 +50,14 @@ def test_strip_think_tags_handles_closed_and_unclosed():
     assert llm._strip_think_tags("<think>unclosed reasoning") == ""
 
 
-def test_llm_fallback_chain_prefers_local_gguf(isolated_llm_cfg, monkeypatch):
+def test_llm_fallback_chain_is_local_only(isolated_llm_cfg, monkeypatch):
+    assert llm.get_fallback_chain() == ["deterministic_rules"]
     monkeypatch.setattr(isolated_llm_cfg.local_llm, "enabled", True)
-    monkeypatch.setattr(isolated_llm_cfg, "gemini_api_key", SecretStr("fake-gemini-key"))
-    assert llm.get_fallback_chain() == ["local_gguf", "gemini", "deterministic_rules"]
-    monkeypatch.setattr(isolated_llm_cfg.local_llm, "prefer_local", False)
-    assert llm.get_fallback_chain() == ["gemini", "local_gguf", "deterministic_rules"]
+    assert llm.get_fallback_chain() == ["local_gguf", "deterministic_rules"]
+    assert "gemini_api_key" not in Settings.model_fields
+    assert "sunbird" not in Settings.model_fields
+    assert "api_key" not in LocalLLMSettings.model_fields
+    assert "prefer_local" not in LocalLLMSettings.model_fields
 
 
 @pytest.mark.asyncio
@@ -179,33 +178,88 @@ async def test_llm_circuit_breaker_opens_and_short_circuits(isolated_llm_cfg, mo
 
 
 @pytest.mark.asyncio
-async def test_local_gguf_falls_back_to_gemini_on_error(isolated_llm_cfg, monkeypatch):
+async def test_local_gguf_falls_back_to_deterministic_and_sends_no_auth_header(
+    isolated_llm_cfg, monkeypatch
+):
     monkeypatch.setattr(isolated_llm_cfg.local_llm, "enabled", True)
-    monkeypatch.setattr(isolated_llm_cfg, "gemini_api_key", SecretStr("fake-key"))
+    client = llm._get_local_client()
+    header_keys = {k.lower() for k in client.headers.keys()}
+    assert "authorization" not in header_keys
+    assert "x-api-key" not in header_keys
 
     monkeypatch.setattr(
         llm,
         "_invoke_local_gguf",
         AsyncMock(return_value={"text": "", "tool_calls": [], "fallback": True}),
     )
-    monkeypatch.setattr(
-        llm,
-        "_invoke_gemini",
-        AsyncMock(
-            return_value={
-                "text": "Gemini fallback response",
-                "tool_calls": [],
-                "model": "gemini-3.7-flash",
-                "provider": "gemini",
-                "fallback": False,
-            }
-        ),
-    )
 
-    llm._init_providers()
     res = await llm.invoke("Test fallback")
-    assert res["provider"] == "gemini"
-    assert res["text"] == "Gemini fallback response"
+    assert res["provider"] == "none"
+    assert res["model"] == "deterministic_fallback"
+    assert res["fallback"] is True
+
+
+def test_no_cloud_model_api_keys_in_docker_k8s_ci_or_pyproject():
+    root = Path(__file__).resolve().parents[1]
+    targets = [
+        "deploy/Dockerfile",
+        "deploy/Dockerfile.cpu",
+        "deploy/Dockerfile.hf",
+        "deploy/docker-compose.yml",
+        "deploy/supervisord.conf",
+        "k8s/base/backend-deployment.yaml",
+        ".github/workflows/docker-publish.yml",
+        ".github/workflows/deploy-hf-spaces.yml",
+        ".github/scripts/crane_deploy.py",
+        "pyproject.toml",
+        ".env.example",
+    ]
+    forbidden = (
+        "GEMINI_API_KEY",
+        "GEMINI_MODEL",
+        "SUNBIRD__",
+        "google-genai",
+        "google.genai",
+        "LOCAL_LLM__API_KEY",
+        "sunbird_client",
+        "prefer_local",
+        "gemini_agent",
+    )
+    for rel in targets:
+        text = (root / rel).read_text(encoding="utf-8")
+        for needle in forbidden:
+            assert needle not in text, f"Found {needle!r} in {rel}"
+
+
+@pytest.mark.asyncio
+async def test_degradation_check_observes_open_local_llm_agent_breaker(monkeypatch):
+    from backend.app.core import graceful_degradation as gd
+    from src.serving.circuit_breaker import get_circuit_breaker_registry
+
+    monkeypatch.setattr(gd.settings.resilience, "enabled", True)
+    registry = get_circuit_breaker_registry()
+    llm_cb = registry.get_or_create("llm_local_gguf", failure_threshold=1, recovery_timeout_s=60.0)
+    agent_cb = registry.get_or_create(
+        "local_llm_agent", failure_threshold=1, recovery_timeout_s=60.0
+    )
+    llm_cb.reset()
+    agent_cb.reset()
+    try:
+
+        async def boom():
+            raise RuntimeError("agent down")
+
+        with pytest.raises(RuntimeError):
+            await agent_cb.call(boom)
+
+        gd.init_graceful_degradation()
+        manager = gd.get_degradation_manager()
+        assert manager is not None
+        status = await manager.check_all()
+        assert status["local_llm_agent"].healthy is False
+    finally:
+        llm_cb.reset()
+        agent_cb.reset()
 
 
 def test_guardrail_grounding_and_priority_preservation():
@@ -325,7 +379,7 @@ def test_offline_rag_numpy_cosine_and_llama_server(tmp_path: Path, monkeypatch):
     assert len(results) == 1
     assert results[0].passage_id == "p1"
     call_kwargs = fake_httpx.post.call_args.kwargs
-    assert "Authorization" in call_kwargs["headers"]
+    assert "headers" not in call_kwargs or "Authorization" not in call_kwargs["headers"]
 
 
 def test_audit_trail_concurrent_multi_instance_integrity(tmp_path: Path):

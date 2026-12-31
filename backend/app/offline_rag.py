@@ -377,19 +377,8 @@ class OfflineRAGPipeline:
         """Embed text via llama.cpp OpenAI-compatible /v1/embeddings endpoint."""
         if _httpx is None:
             raise RuntimeError("httpx not available for llama_server embedder")
-        headers: Dict[str, str] = {}
-        try:
-            from backend.app.core.config import settings
-
-            raw = settings.local_llm.api_key
-            key = (raw.get_secret_value() if hasattr(raw, "get_secret_value") else str(raw)).strip()
-            if key:
-                headers["Authorization"] = f"Bearer {key}"
-        except Exception:
-            pass
         resp = _httpx.post(
             f"{self._embed_url}/embeddings",
-            headers=headers,
             json={"model": self._embed_model, "input": text[:2048]},
             timeout=15.0,
         )

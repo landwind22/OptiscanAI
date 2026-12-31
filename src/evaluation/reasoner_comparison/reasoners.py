@@ -5,9 +5,8 @@
   always available; this is the honest "no LLM at all" baseline.
 * :class:`CNNTriageReasoner` — wraps a trained :class:`TriageCNN`. Emits the
   structured triage from the image; reuses the template for narrative text.
-* :class:`LLMReasoner` — wraps ``src.agents.llm.invoke`` (Gemini, or a
-  self-hosted Qwen endpoint if wired). Used as the teacher / upper bound in real
-  mode; needs network, so the smoke path skips it.
+* :class:`LLMReasoner` — wraps ``src.agents.llm.invoke`` (local llama.cpp
+  GGUF server). Used as the local reasoning reference; runs fully offline.
 * :class:`DistilledLLMReasoner` — wraps a local HuggingFace causal LM (the
   distilled small "Qwen"). Generates both triage and narrative offline. Requires
   ``transformers`` + a checkpoint; constructed lazily and skipped when absent.
@@ -242,11 +241,11 @@ def _extract_json(text: str) -> dict:
 
 
 class LLMReasoner(Reasoner):
-    """Wraps the production LLM layer (``src.agents.llm``) as the teacher / oracle."""
+    """Wraps the production local LLM layer (``src.agents.llm``) as the reasoner."""
 
-    offline = False
+    offline = True
     generates_narrative = True
-    extra_deps = ("google-genai (provider SDK)",)
+    extra_deps = ("llama.cpp local GGUF server",)
 
     def __init__(self, name: str = "llm_teacher"):
         self.name = name
@@ -254,7 +253,7 @@ class LLMReasoner(Reasoner):
 
         self._llm = llm
         if not llm.is_available():
-            raise RuntimeError("no LLM provider available (set GEMINI_API_KEY)")
+            raise RuntimeError("no local LLM provider available (set LOCAL_LLM__ENABLED=true)")
 
     def _reason(self, case: Case) -> ReasonerOutput:
         priority, should_explain, should_review, reasoning = _rule_triage(case)  # fallback seed

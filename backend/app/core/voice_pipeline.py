@@ -48,12 +48,7 @@ class VoiceEvent:
 
 
 def normalize_locale(language: str) -> str:
-    """Session language -> Sunbird locale.
-
-    The session's ``language`` is a UI tag ("en-ug"), while the cloud tier keys
-    off a bare locale ("en"). Passing "en-ug" straight through would miss every
-    lookup and silently disable the cloud for Ugandan English.
-    """
+    """Normalize a UI language tag (e.g. ``en-ug``) to a bare locale (``en``)."""
     return (language or "en").split("-")[0].lower()
 
 
