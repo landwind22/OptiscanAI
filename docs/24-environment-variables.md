@@ -56,22 +56,22 @@ pydantic-settings classes in `backend/app/core/config.py`.
 ## Agentic AI (Local GGUF fallback chain: `local_gguf` → `deterministic_rules`)
 
 No external cloud LLM or voice API keys are used. The runtime connects only to
-local OpenAI-compatible `llama-server` endpoints (unauthenticated loopback /
-cluster-internal services) and falls back deterministically when disabled or
-unreachable.
+local OpenAI-compatible `llama-server` or Ollama endpoints (unauthenticated
+loopback / cluster-internal services) and falls back deterministically when
+disabled or unreachable.
 
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `LOCAL_LLM__ENABLED` | `false` | Enable local quantized GGUF chat and embedding servers |
-| `LOCAL_LLM__BASE_URL` | `http://127.0.0.1:18081/v1` | Local `llama-server` chat completion base URL |
-| `LOCAL_LLM__MODEL` | `Qwen3-8B-Q4_K_M` | Local chat model alias |
+| `LOCAL_LLM__BASE_URL` | `http://127.0.0.1:18081/v1` | Local `llama-server` or Ollama chat completion base URL |
+| `LOCAL_LLM__MODEL` | `Qwen3-8B-Q4_K_M` | Local chat model alias (`optiscan-chat` on Ollama / HF Spaces) |
 | `LOCAL_LLM__MODEL_PATH` | `""` | Optional local GGUF chat model path metadata |
-| `LOCAL_LLM__EMBEDDING_URL` | `http://127.0.0.1:18082/v1` | Local `llama-server` embedding base URL |
-| `LOCAL_LLM__EMBEDDING_MODEL` | `bge-m3-q8_0` | Local embedding model alias |
+| `LOCAL_LLM__EMBEDDING_URL` | `http://127.0.0.1:18082/v1` | Local `llama-server` or Ollama embedding base URL |
+| `LOCAL_LLM__EMBEDDING_MODEL` | `bge-m3-q8_0` | Local embedding model alias (`optiscan-embed` on Ollama / HF Spaces) |
 | `LOCAL_LLM__EMBEDDING_MODEL_PATH` | `""` | Optional local GGUF embedding model path metadata |
 | `LOCAL_LLM__TEMPERATURE` | `0.2` | Sampling temperature for local generation |
 | `LOCAL_LLM__MAX_CONCURRENT` | `1` | Max concurrent local generation calls |
-| `LOCAL_LLM__DISABLE_THINKING` | `true` | Pass `chat_template_kwargs: {"enable_thinking": false}` for deterministic clinical output |
+| `LOCAL_LLM__DISABLE_THINKING` | `true` | Send `chat_template_kwargs: {"enable_thinking": false}` and `reasoning_effort: "none"` for deterministic clinical output |
 | `LOCAL_LLM__TIMEOUT_SECONDS` | `60.0` | HTTP timeout for local generation calls |
 | `LOCAL_LLM__CACHE_TTL_SECONDS` | `300` | In-memory TTL cache for identical prompts |
 | `LOCAL_LLM__CACHE_MAX_ENTRIES` | `64` | Max cached local LLM responses |
@@ -141,6 +141,21 @@ bundle at build time** (never put secrets here). Defined in `frontend/.env.local
 ## CI / deploy secrets (GitHub Actions)
 
 Not app config, but required by the workflows (set as repo/org secrets):
-`DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`, `HF_TOKEN`, `HF_USER`, `DATABASE_URL`,
+`DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`, `HF_TOKEN` (`hf auth login` / `hf upload`
+authenticate solely via `HF_TOKEN`; `HF_USERNAME` may be kept for git-based
+tools), `DATABASE_URL`,
 `CRANE_CLOUD_EMAIL`/`_PASSWORD`/`_CPU_APP_ID`/`_GPU_APP_ID`/`_CPU_URL`. See
 [`docs/25-ci-cd-pipeline.md`](25-ci-cd-pipeline.md).
+
+## Embedded Ollama CPU runtime (HF Spaces & Podman)
+
+| Variable | Default (`Dockerfile.hf` / `podman-compose.yml`) | Notes |
+| --- | --- | --- |
+| `OLLAMA_HOST` | `127.0.0.1:11434` (`0.0.0.0:11434` sidecar) | Bind address for Ollama server. |
+| `OLLAMA_MODELS` | `/opt/ollama/models` (`/root/.ollama/models` sidecar) | Model blob/manifest store (`ollama` sidecar mounts `ollama-models:/root/.ollama:Z`). |
+| `OLLAMA_FLASH_ATTENTION` | `1` | Enables optimized Flash Attention path. |
+| `OLLAMA_KV_CACHE_TYPE` | `q8_0` | Halves KV-cache RAM footprint with near-zero quality drop. |
+| `OLLAMA_NUM_PARALLEL` | `1` | Avoids memory-bandwidth thrashing on CPU-only hosts. |
+| `OLLAMA_MAX_LOADED_MODELS` | `2` | Keeps `optiscan-chat` and `optiscan-embed` warm simultaneously. |
+| `OLLAMA_KEEP_ALIVE` | `10m` | Keeps models resident between clinical requests. |
+| `OMP_NUM_THREADS` | `2` (`4` sidecar) | Matches physical CPU cores to prevent thread oversubscription. |

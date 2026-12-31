@@ -1,0 +1,25 @@
+[Unit]
+Description=OptiscanAI All-in-One HF Spaces Parity Container (Embedded Ollama + Postgres + Voice)
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=localhost/optiscan-ai:hf
+ContainerName=optiscan-hf
+PublishPort=7860:7860
+Environment=CUDA_VISIBLE_DEVICES=-1
+Environment=DEVICE=cpu
+Environment=LOCAL_LLM__ENABLED=true
+Environment=LOCAL_LLM__MODEL=optiscan-chat
+Environment=LOCAL_LLM__EMBEDDING_MODEL=optiscan-embed
+Environment=OFFLINE_RAG__ENABLED=true
+Environment=VOICE_FIRST__ENABLED=true
+NoNewPrivileges=true
+PodmanArgs=--cpus=2.0 --memory=16g
+
+[Service]
+Restart=always
+TimeoutStartSec=180
+
+[Install]
+WantedBy=default.target

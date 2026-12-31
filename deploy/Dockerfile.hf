@@ -1,11 +1,8 @@
-# ============================================================================
-# OptiscanAI — Full-Stack CPU Production Image (Hugging Face Spaces)
-# 3-stage build | uv (10x faster) | OCI-compliant | Port 7860 | Embedded Postgres
-# Process manager: supervisord → nginx(:7860) + uvicorn(:8081) + node(:3000)
-# ============================================================================
 # syntax=docker/dockerfile:1
 
-# --------------- Stage 1: Python builder ---------------
+FROM ollama/ollama:0.40.26 AS ollama-cpu
+RUN rm -rf /usr/lib/ollama/cuda* /usr/lib/ollama/rocm* /usr/lib/ollama/vulkan* /usr/lib/ollama/mlx*
+
 FROM python:3.12-slim-bookworm AS builder
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
@@ -24,7 +21,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-# Create venv + install CPU PyTorch (separate layer — changes rarely)
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv venv /opt/venv && \
     uv pip install --python /opt/venv/bin/python \
@@ -39,7 +35,6 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     find /opt/venv -type d -name "tests" -exec rm -rf {} + 2>/dev/null; \
     true
 
-# --------------- Stage 2: Frontend builder ---------------
 FROM oven/bun:1 AS frontend-builder
 
 WORKDIR /app/frontend
@@ -56,7 +51,6 @@ RUN NEXT_PUBLIC_API_URL="" bun run build \
     && cp -r .next/static .next/standalone/.next/static \
     && cp -r public .next/standalone/public
 
-# --------------- Stage 3: Production runtime ---------------
 FROM python:3.12-slim-bookworm
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
@@ -82,42 +76,76 @@ ENV PYTHONUNBUFFERED=1 \
     POSTGRES_WAIT_MAX="240" \
     HOME="/tmp"
 
-# Runtime deps + embedded Postgres 15
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates \
-    libglib2.0-0 libgomp1 libatomic1 espeak-ng \
+    libglib2.0-0 libgomp1 libatomic1 libopenblas0 espeak-ng \
     nginx supervisor \
     postgresql-15 postgresql-client-15 \
     && rm -rf /var/lib/apt/lists/* \
     && rm -rf /var/lib/postgresql/15/main
 
-# Node.js binary from official image
+COPY --from=ollama-cpu /usr/bin/ollama /usr/bin/ollama
+COPY --from=ollama-cpu /usr/lib/ollama /usr/lib/ollama
+RUN /usr/bin/ollama --version
+
 COPY --from=node:26-bookworm-slim /usr/local/bin/node /usr/local/bin/node
 RUN /usr/local/bin/node --version
 
-# Python venv from builder
 COPY --from=builder /opt/venv /opt/venv
 
-# Frontend build artifacts
 COPY --from=frontend-builder /srv/nextjs /srv/nextjs
 COPY --from=frontend-builder /app/frontend/.next/standalone /app/frontend/.next/standalone
 
 WORKDIR /app
 
-# Application code
-COPY src/ ./src/
-COPY backend/ ./backend/
-COPY configs/ ./configs/
+COPY scripts/container/ollama-bootstrap.sh /usr/local/bin/ollama-bootstrap.sh
+COPY deploy/ollama/Modelfile.chat /opt/ollama/Modelfile.chat
+COPY deploy/ollama/Modelfile.embed /opt/ollama/Modelfile.embed
+RUN chmod +x /usr/local/bin/ollama-bootstrap.sh
 
-# Container entrypoint scripts (Postgres bootstrap + backend wrapper)
-COPY scripts/container/postgres-bootstrap.sh /usr/local/bin/postgres-bootstrap.sh
-COPY scripts/container/backend-start.sh /usr/local/bin/backend-start.sh
-RUN chmod +x /usr/local/bin/postgres-bootstrap.sh /usr/local/bin/backend-start.sh
-
-# Bake model weights into image
-COPY models/model_vignn_rank1.pth ./models/model_vignn_rank1.pth
-COPY weights/fundus_gate.pth ./weights/fundus_gate.pth
-COPY models/triage/triage_model.json ./models/triage/triage_model.json
+ARG EMBED_OLLAMA_MODELS=true
+ARG OLLAMA_CHAT_GGUF_URL=https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf
+ARG OLLAMA_CHAT_GGUF_SHA256=b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897
+ARG OLLAMA_EMBED_GGUF_URL=https://huggingface.co/ggml-org/bge-m3-Q8_0-GGUF/resolve/main/bge-m3-q8_0.gguf
+ARG OLLAMA_EMBED_GGUF_SHA256=aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173
+RUN mkdir -p /opt/ollama/models /opt/ollama/gguf \
+    && if [ "${EMBED_OLLAMA_MODELS}" = "true" ]; then \
+        export HOME=/tmp/ollama-build-home OLLAMA_MODELS=/opt/ollama/models OLLAMA_HOST=127.0.0.1:11434 \
+            OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 OLLAMA_NUM_PARALLEL=1 \
+            OLLAMA_CLEANUP_GGUF=true OLLAMA_START_TEMP_SERVER=false \
+            OLLAMA_CHAT_GGUF_URL="${OLLAMA_CHAT_GGUF_URL}" \
+            OLLAMA_CHAT_GGUF_SHA256="${OLLAMA_CHAT_GGUF_SHA256}" \
+            OLLAMA_EMBED_GGUF_URL="${OLLAMA_EMBED_GGUF_URL}" \
+            OLLAMA_EMBED_GGUF_SHA256="${OLLAMA_EMBED_GGUF_SHA256}"; \
+        mkdir -p /tmp/ollama-build-home; \
+        /usr/bin/ollama serve >/tmp/ollama-build.log 2>&1 & \
+        OLLAMA_PID=$!; \
+        trap 'kill "${OLLAMA_PID}" 2>/dev/null || true; wait "${OLLAMA_PID}" 2>/dev/null || true; rm -rf /tmp/ollama-build-home' EXIT; \
+        READY=0; \
+        for i in $(seq 1 30); do \
+            if ! kill -0 "${OLLAMA_PID}" 2>/dev/null; then \
+                echo "ollama serve exited during build:" >&2; \
+                cat /tmp/ollama-build.log >&2 || true; \
+                exit 1; \
+            fi; \
+            if OLLAMA_HOST=http://127.0.0.1:11434 /usr/bin/ollama list >/dev/null 2>&1; then \
+                READY=1; \
+                break; \
+            fi; \
+            sleep 1; \
+        done; \
+        if [ "${READY}" -ne 1 ]; then \
+            echo "ollama serve did not become ready in 30s:" >&2; \
+            cat /tmp/ollama-build.log >&2 || true; \
+            exit 1; \
+        fi; \
+        /usr/local/bin/ollama-bootstrap.sh embed; \
+        kill "${OLLAMA_PID}" 2>/dev/null || true; \
+        wait "${OLLAMA_PID}" 2>/dev/null || true; \
+        trap - EXIT; \
+        rm -rf /opt/ollama/gguf /tmp/ollama-build.log /tmp/ollama-build-home; \
+    fi \
+    && chmod -R a+rX /opt/ollama
 
 ARG WHISPER_GGML_URL=https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin
 ARG PIPER_VOICE_URL=https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx
@@ -136,16 +164,65 @@ RUN mkdir -p /opt/voice-models \
         | sha256sum -c - \
     && chmod -R a+rX /opt/voice-models
 
-# Non-root user + directories in single layer
+COPY src/ ./src/
+COPY backend/ ./backend/
+COPY configs/ ./configs/
+
+COPY scripts/container/postgres-bootstrap.sh /usr/local/bin/postgres-bootstrap.sh
+COPY scripts/container/backend-start.sh /usr/local/bin/backend-start.sh
+COPY scripts/build_clinical_rag_index.py /app/scripts/build_clinical_rag_index.py
+RUN chmod +x /usr/local/bin/postgres-bootstrap.sh /usr/local/bin/backend-start.sh
+
+COPY models/model_vignn_rank1.pth ./models/model_vignn_rank1.pth
+COPY weights/fundus_gate.pth ./weights/fundus_gate.pth
+COPY models/triage/triage_model.json ./models/triage/triage_model.json
+
+RUN mkdir -p /app/data/offline_rag \
+    && if [ "${EMBED_OLLAMA_MODELS}" = "true" ]; then \
+        export HOME=/tmp/ollama-build-home OLLAMA_MODELS=/opt/ollama/models OLLAMA_HOST=127.0.0.1:11434 \
+            OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 OLLAMA_NUM_PARALLEL=1; \
+        mkdir -p /tmp/ollama-build-home; \
+        /usr/bin/ollama serve >/tmp/ollama-build.log 2>&1 & \
+        OLLAMA_PID=$!; \
+        trap 'kill "${OLLAMA_PID}" 2>/dev/null || true; wait "${OLLAMA_PID}" 2>/dev/null || true; rm -rf /tmp/ollama-build-home /tmp/ollama-build.log' EXIT; \
+        READY=0; \
+        for i in $(seq 1 30); do \
+            if ! kill -0 "${OLLAMA_PID}" 2>/dev/null; then \
+                echo "ollama serve exited during RAG index build:" >&2; \
+                cat /tmp/ollama-build.log >&2 || true; \
+                exit 1; \
+            fi; \
+            if OLLAMA_HOST=http://127.0.0.1:11434 /usr/bin/ollama list >/dev/null 2>&1; then \
+                READY=1; \
+                break; \
+            fi; \
+            sleep 1; \
+        done; \
+        if [ "${READY}" -ne 1 ]; then \
+            echo "ollama serve did not become ready in 30s for RAG build:" >&2; \
+            cat /tmp/ollama-build.log >&2 || true; \
+            exit 1; \
+        fi; \
+        PYTHONPATH=/app \
+        LOCAL_LLM__ENABLED=true \
+        LOCAL_LLM__EMBEDDING_URL=http://127.0.0.1:11434/v1 \
+        LOCAL_LLM__EMBEDDING_MODEL=optiscan-embed \
+        OFFLINE_RAG__ENABLED=true \
+        /opt/venv/bin/python /app/scripts/build_clinical_rag_index.py; \
+        kill "${OLLAMA_PID}" 2>/dev/null || true; \
+        wait "${OLLAMA_PID}" 2>/dev/null || true; \
+        trap - EXIT; \
+        rm -rf /tmp/ollama-build.log /tmp/ollama-build-home; \
+    fi
+
 RUN groupadd -r optiscan && useradd -r -g optiscan -d /app -s /sbin/nologin optiscan \
-    && mkdir -p models/checkpoints logs uploads /var/lib/postgresql/data \
-    && chown -R optiscan:optiscan /app /srv/nextjs \
+    && mkdir -p models/checkpoints logs uploads /var/lib/postgresql/data /tmp/ollama-home \
+    && chown -R optiscan:optiscan /app /srv/nextjs /opt/ollama /tmp/ollama-home \
     && chown -R optiscan:optiscan /var/log/nginx /var/lib/nginx /run \
     && chown -R optiscan:optiscan /var/lib/postgresql \
     && ln -sf /dev/stdout /var/log/nginx/access.log \
     && ln -sf /dev/stderr /var/log/nginx/error.log
 
-# Nginx — port 7860 (Hugging Face Spaces standard)
 RUN cat > /etc/nginx/sites-available/default <<'NGINX'
 server {
     listen 7860;
@@ -171,7 +248,6 @@ server {
 }
 NGINX
 
-# Supervisord — CPU mode
 RUN cat > /etc/supervisor/conf.d/optiscan.conf <<'SUPER'
 [supervisord]
 nodaemon=true
@@ -193,6 +269,21 @@ startretries=3
 startsecs=3
 stopwaitsecs=15
 stopsignal=INT
+
+[program:ollama]
+command=/usr/local/bin/ollama-bootstrap.sh serve
+user=optiscan
+priority=15
+environment=HOME="/tmp/ollama-home",OLLAMA_HOST="127.0.0.1:11434",OLLAMA_MODELS="/opt/ollama/models",OLLAMA_FLASH_ATTENTION="1",OLLAMA_KV_CACHE_TYPE="q8_0",OLLAMA_NUM_PARALLEL="1",OLLAMA_MAX_LOADED_MODELS="2",OLLAMA_KEEP_ALIVE="10m",OLLAMA_CLEANUP_GGUF="true",OMP_NUM_THREADS="2"
+stdout_logfile=/dev/stdout
+stdout_logfile_maxbytes=0
+stderr_logfile=/dev/stderr
+stderr_logfile_maxbytes=0
+autorestart=true
+startretries=3
+startsecs=3
+stopwaitsecs=10
+stopsignal=TERM
 
 [program:backend]
 command=/usr/local/bin/backend-start.sh
@@ -245,12 +336,23 @@ ENV MODEL_PATH=models/model_vignn_rank1.pth \
     FUNDUS_GATE__MODEL_PATH=weights/fundus_gate.pth \
     TRIAGE_MODEL_PATH=models/triage/triage_model.json \
     TRIAGE_MODEL_ENABLED=true \
-    LOCAL_LLM__ENABLED=false \
-    LOCAL_LLM__BASE_URL=http://127.0.0.1:18081/v1 \
-    LOCAL_LLM__MODEL=Qwen3-8B-Q4_K_M \
-    LOCAL_LLM__EMBEDDING_URL=http://127.0.0.1:18082/v1 \
-    LOCAL_LLM__EMBEDDING_MODEL=bge-m3-q8_0 \
-    OFFLINE_RAG__ENABLED=false \
+    LOCAL_LLM__ENABLED=true \
+    LOCAL_LLM__BASE_URL=http://127.0.0.1:11434/v1 \
+    LOCAL_LLM__MODEL=optiscan-chat \
+    LOCAL_LLM__EMBEDDING_URL=http://127.0.0.1:11434/v1 \
+    LOCAL_LLM__EMBEDDING_MODEL=optiscan-embed \
+    LOCAL_LLM__MAX_CONCURRENT=1 \
+    LOCAL_LLM__TIMEOUT_SECONDS=90.0 \
+    LOCAL_LLM__DISABLE_THINKING=true \
+    OFFLINE_RAG__ENABLED=true \
+    OLLAMA_HOST=127.0.0.1:11434 \
+    OLLAMA_MODELS=/opt/ollama/models \
+    OLLAMA_FLASH_ATTENTION=1 \
+    OLLAMA_KV_CACHE_TYPE=q8_0 \
+    OLLAMA_NUM_PARALLEL=1 \
+    OLLAMA_MAX_LOADED_MODELS=2 \
+    OLLAMA_KEEP_ALIVE=10m \
+    OMP_NUM_THREADS=2 \
     VOICE_FIRST__ENABLED=true \
     VOICE_FIRST__ASR_BACKEND=whisper_cpp \
     VOICE_FIRST__ASR_MODEL=ggml-base-q5_1 \
@@ -264,7 +366,7 @@ EXPOSE 7860
 
 STOPSIGNAL SIGTERM
 
-HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=3 \
     CMD curl -sf http://localhost:7860/health/ready || exit 1
 
 CMD ["supervisord", "-c", "/etc/supervisor/conf.d/optiscan.conf"]

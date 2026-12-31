@@ -123,9 +123,28 @@ def embed_passages(passages: list[dict], embed_url: str, model: str) -> np.ndarr
     return np.vstack(vectors).astype(np.float32)
 
 
+def detect_embedder_backend(embed_url: str) -> str:
+    base = embed_url.rstrip("/")
+    root = base[:-3] if base.endswith("/v1") else base
+    try:
+        resp = httpx.get(f"{root}/health", timeout=2.0)
+        if resp.status_code == 200:
+            return "llama_server"
+    except Exception:
+        pass
+    try:
+        resp = httpx.get(f"{root}/v1/models", timeout=2.0)
+        if resp.status_code == 200:
+            return "ollama"
+    except Exception:
+        pass
+    return "openai_compatible"
+
+
 def main() -> int:
     embed_url = settings.local_llm.embedding_url
     embed_model = settings.local_llm.embedding_model
+    embedder_backend = detect_embedder_backend(embed_url)
     index_dir = PROJECT_ROOT / settings.offline_rag.index_dir
     source_dir = PROJECT_ROOT / settings.offline_rag.source_dir
     bundles_dir = PROJECT_ROOT / settings.offline_rag.bundles_dir
@@ -154,7 +173,7 @@ def main() -> int:
 
     meta = {
         "version": "1.0.0",
-        "embedder": "llama_server",
+        "embedder": embedder_backend,
         "embedding_model": embed_model,
         "embed_dim": int(matrix.shape[1]),
         "num_passages": len(passages),

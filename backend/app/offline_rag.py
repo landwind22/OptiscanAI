@@ -17,7 +17,7 @@ import logging
 import os
 import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -164,7 +164,7 @@ class OfflineRAGPipeline:
         self._index: Any = None  # faiss.Index
         self._embeddings: Any = None  # normalized float32 matrix when using numpy fallback
         self._passages: List[Dict[str, Any]] = []
-        self._embedder: Any = None  # "llama_server" | onnxruntime session | SentenceTransformer
+        self._embedder: Any = None
         self._embedder_type: str = "none"
         self._embed_url: str = ""
         self._embed_model: str = ""
@@ -173,23 +173,43 @@ class OfflineRAGPipeline:
         self._http_client_lock = threading.Lock()
         self._bundle_version: str = "unknown"
         self._loaded: bool = False
+        self._reload_lock = threading.Lock()
+        self._reload_cooldown_s: float = 10.0
 
-        # Metrics
         self._metrics = PipelineMetrics()
-        self._search_latencies: List[float] = []
-        self._embed_latencies: List[float] = []
+        self._search_latencies: deque[float] = deque(maxlen=1000)
+        self._embed_latencies: deque[float] = deque(maxlen=1000)
         self._metrics_lock = threading.Lock()
 
         self._cache: OrderedDict[str, List[SearchResult]] = OrderedDict()
 
         self._load()
+        self._last_reload_attempt: float = time.monotonic()
+
+    def _maybe_reload(self) -> None:
+        if self._loaded:
+            return
+        with self._reload_lock:
+            now = time.monotonic()
+            if self._loaded or (now - self._last_reload_attempt) < self._reload_cooldown_s:
+                return
+            self._last_reload_attempt = now
+            self._load()
 
     def _shutdown(self) -> None:
         """Release resources."""
-        self._index = None
-        self._embeddings = None
-        self._passages = []
-        self._embedder = None
+        with self._reload_lock:
+            self._index = None
+            self._embeddings = None
+            self._passages = []
+            self._embedder = None
+            self._embedder_type = "none"
+            self._embed_url = ""
+            self._embed_model = ""
+            self._embed_dim = 0
+            self._loaded = False
+        with self._metrics_lock:
+            self._cache.clear()
         with self._http_client_lock:
             if self._http_client is not None:
                 try:
@@ -197,13 +217,21 @@ class OfflineRAGPipeline:
                 except Exception as exc:
                     logger.debug("Offline RAG HTTP client close error: %s", exc)
                 self._http_client = None
-        self._loaded = False
         logger.info("Offline RAG pipeline shut down")
 
     # -- Loading ------------------------------------------------------------
 
     def _load(self) -> None:
         """Load FAISS or NumPy cosine index, passages, and embedder from bundle dir."""
+        self._index = None
+        self._embeddings = None
+        self._embedder = None
+        self._embedder_type = "none"
+        self._embed_url = ""
+        self._embed_model = ""
+        self._embed_dim = 0
+        self._loaded = False
+
         if _np is None:
             logger.warning("numpy is required for offline RAG -- pipeline disabled")
             return
@@ -286,7 +314,7 @@ class OfflineRAGPipeline:
             )
 
     def _load_embedder(self) -> None:
-        """Load the best available embedder (llama.cpp GGUF → ONNX → sentence-transformers)."""
+        """Load the best available embedder (llama.cpp/Ollama GGUF → ONNX → sentence-transformers)."""
         try:
             from backend.app.core.config import settings
 
@@ -302,21 +330,29 @@ class OfflineRAGPipeline:
         ):
             embed_url = llm_cfg.embedding_url.rstrip("/")
             health_base = embed_url[:-3] if embed_url.endswith("/v1") else embed_url
-            try:
-                resp = _httpx.get(f"{health_base}/health", timeout=2.0)
-                if resp.status_code == 200:
-                    self._embed_url = embed_url
-                    self._embed_model = llm_cfg.embedding_model
-                    self._embedder = "llama_server"
-                    self._embedder_type = "llama_server"
-                    logger.info(
-                        "llama.cpp GGUF embedder ready (%s at %s)",
-                        self._embed_model,
-                        self._embed_url,
-                    )
-                    return
-            except Exception as exc:
-                logger.debug("llama.cpp embedder unreachable at %s: %s", health_base, exc)
+            api_base = f"{health_base}/v1"
+            probes = [
+                (f"{health_base}/health", "llama_server"),
+                (f"{health_base}/v1/models", "ollama"),
+                (f"{health_base}/api/tags", "ollama"),
+            ]
+            for probe_url, backend_kind in probes:
+                try:
+                    resp = _httpx.get(probe_url, timeout=2.0)
+                    if resp.status_code == 200:
+                        self._embed_url = api_base
+                        self._embed_model = llm_cfg.embedding_model
+                        self._embedder = backend_kind
+                        self._embedder_type = backend_kind
+                        logger.info(
+                            "%s GGUF embedder ready (%s at %s)",
+                            backend_kind,
+                            self._embed_model,
+                            self._embed_url,
+                        )
+                        return
+                except Exception as exc:
+                    logger.debug("GGUF embedder unreachable at %s: %s", probe_url, exc)
 
         if _onnxruntime is not None and Path(self._embedder_path).exists():
             try:
@@ -360,7 +396,7 @@ class OfflineRAGPipeline:
 
         t0 = time.monotonic()
         try:
-            if self._embedder_type == "llama_server":
+            if self._embedder_type in ("llama_server", "ollama"):
                 vec = self._embed_llama_server(query)
             elif self._embedder_type == "onnx":
                 vec = self._embed_onnx(query)
@@ -397,7 +433,7 @@ class OfflineRAGPipeline:
         resp.raise_for_status()
         data = resp.json().get("data") or []
         if not data or "embedding" not in data[0]:
-            raise ValueError("Missing embedding vector in llama.cpp response")
+            raise ValueError("Missing embedding vector in GGUF embedding response")
         vec = _np.asarray(data[0]["embedding"], dtype=_np.float32)
         norm = float(_np.linalg.norm(vec))
         if norm > 0:
@@ -461,6 +497,8 @@ class OfflineRAGPipeline:
         Returns:
             List of ``SearchResult`` objects sorted by descending score.
         """
+        if not self._loaded:
+            self._maybe_reload()
         if not self._loaded:
             logger.debug("Offline RAG pipeline not loaded -- returning empty results")
             return []
@@ -605,7 +643,10 @@ class OfflineRAGPipeline:
 
     def get_pipeline_status(self) -> Dict[str, Any]:
         """Return comprehensive pipeline status for health checks."""
+        if not self._loaded:
+            self._maybe_reload()
         with self._metrics_lock:
+            cache_size = len(self._cache)
             metrics_snapshot = PipelineMetrics(
                 total_searches=self._metrics.total_searches,
                 total_embeddings=self._metrics.total_embeddings,
@@ -635,7 +676,7 @@ class OfflineRAGPipeline:
             ),
             "top_k": self._top_k,
             "similarity_threshold": self._similarity_threshold,
-            "cache_size": len(self._cache),
+            "cache_size": cache_size,
             "cache_capacity": self._cache_size,
             "dependencies": {
                 "faiss": _faiss is not None,
@@ -675,9 +716,6 @@ class OfflineRAGPipeline:
     def _record_search_latency(self, ms: float) -> None:
         with self._metrics_lock:
             self._search_latencies.append(ms)
-            # Keep last 1000 samples
-            if len(self._search_latencies) > 1000:
-                self._search_latencies = self._search_latencies[-500:]
             self._metrics.total_searches += 1
             self._metrics.last_search_latency_ms = ms
             self._metrics.avg_search_latency_ms = sum(self._search_latencies) / len(
@@ -687,8 +725,6 @@ class OfflineRAGPipeline:
     def _record_embed_latency(self, ms: float) -> None:
         with self._metrics_lock:
             self._embed_latencies.append(ms)
-            if len(self._embed_latencies) > 1000:
-                self._embed_latencies = self._embed_latencies[-500:]
             self._metrics.total_embeddings += 1
             self._metrics.avg_embed_latency_ms = sum(self._embed_latencies) / len(
                 self._embed_latencies

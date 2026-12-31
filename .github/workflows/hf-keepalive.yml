@@ -2,8 +2,8 @@ name: Keep HF Space awake
 
 # Free (cpu-basic) Spaces sleep after their sleep_time of inactivity — 172800s
 # (48h) for this one. A sleeping Space cold-starts on the next request, which for
-# this image means re-loading a 131 MB checkpoint, so the first real user waits.
-# Pinging every 6h keeps it warm with a wide margin under the 48h window.
+# this image means re-loading ViGNN + embedded Postgres + Ollama GGUF models, so
+# the first real user waits. Pinging every 6h keeps it warm with a wide margin.
 #
 # Caveat worth knowing: GitHub disables scheduled workflows on a repository with
 # no commit activity for 60 days. If the repo goes quiet, this stops running and
@@ -22,7 +22,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  HF_SPACE: landwind22/Retinal_Screening
+  HF_SPACE: landwind22/optiscanai
 
 jobs:
   ping:
@@ -85,7 +85,7 @@ jobs:
               print(f"restarting the Space (stage={stage}) …")
               api.restart_space(space, token=token)
 
-          for attempt in range(20):          # up to ~5 min of cold start
+          for attempt in range(20):
               time.sleep(15)
               ok, detail = health(timeout=30)
               print(f"  attempt {attempt+1}/20 -> {detail}")

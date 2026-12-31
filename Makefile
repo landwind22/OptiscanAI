@@ -96,7 +96,7 @@ mlops-pipeline: validate-data train export model-card
 	@echo "Full MLOps pipeline complete!"
 
 # --- Hugging Face Spaces Deployment ---
-# Dockerfile.hf: python:3.11-slim-bookworm, CPU PyTorch, supervisord (nginx + backend + frontend)
+# Dockerfile.hf: python:3.12-slim-bookworm, CPU PyTorch, Ollama GGUFs, supervisord (postgres + ollama + nginx + backend + frontend)
 deploy-hf:
 	bash scripts/deploy_hf.sh
 

@@ -31,8 +31,10 @@ async def system_info():
         mem = torch.cuda.get_device_properties(0).total_memory
         gpu_memory = f"{mem / (1024**3):.1f} GB"
 
-    local_health = await agent_llm.check_local_llm_health()
-    embed_health = await agent_llm.check_embedding_health()
+    local_health, embed_health = await asyncio.gather(
+        agent_llm.check_local_llm_health(),
+        agent_llm.check_embedding_health(),
+    )
     llm_runtime = await asyncio.to_thread(agent_llm.get_runtime_status)
 
     offline_info: dict = {"enabled": settings.offline_rag.enabled, "loaded": False}

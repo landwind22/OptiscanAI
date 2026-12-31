@@ -15,6 +15,7 @@ POST /v1/offline/search       -- offline RAG search
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -202,7 +203,7 @@ async def offline_status() -> Dict[str, Any]:
 
     return {
         "enabled": True,
-        "pipeline": pipeline.get_pipeline_status(),
+        "pipeline": await asyncio.to_thread(pipeline.get_pipeline_status),
         "sync": sync_engine.get_sync_status(),
         "bundle": bundle_info,
     }
@@ -510,7 +511,8 @@ async def offline_search(body: SearchRequest) -> Dict[str, Any]:
             detail="Offline RAG pipeline is not loaded. Check /v1/offline/status for details.",
         )
 
-    response = pipeline.generate_response(
+    response = await asyncio.to_thread(
+        pipeline.generate_response,
         query=body.query,
         top_k=body.top_k,
         threshold=body.threshold,
