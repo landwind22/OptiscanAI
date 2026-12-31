@@ -83,7 +83,7 @@ This right-sizes the vLLM service for current traffic and leaves enough headroom
 |------|-------------|--------|
 | 14-15 | Flutter project scaffold + offline RAG integration | 3 eng-days |
 | 15-17 | On-device vector search (ONNX Runtime + FAISS Mobile) | 4 eng-days |
-| 17-18 | Offline speech integration (Whisper-tiny + Piper) | 3 eng-days |
+| 17-18 | Offline speech integration (`whisper.cpp` `ggml-base-q5_1` + Piper ONNX) | 3 eng-days |
 | 18-19 | Camera + voice mode | 2 eng-days |
 | 19-21 | Bundle size enforcement CI + distillation (optional) | 3 eng-days |
 
@@ -98,7 +98,7 @@ This right-sizes the vLLM service for current traffic and leaves enough headroom
 |------|-------------|--------|
 | 22-23 | Voice chat primary interface (full-screen, waveform) | 3 eng-days |
 | 23-25 | Barge-in + VAD + sentence-chunked TTS | 3 eng-days |
-| 25-27 | Offline ASR + TTS (Whisper-tiny + Piper/Sherpa) | 4 eng-days |
+| 25-27 | Offline ASR + TTS (`whisper.cpp` `ggml-base-q5_1` + Piper ONNX) | 4 eng-days |
 | 27-28 | Accent adaptation (Ugandan English + Luganda) | 3 eng-days |
 | 28-30 | Voice + vision mode + offline UX polish | 3 eng-days |
 
@@ -128,7 +128,7 @@ This right-sizes the vLLM service for current traffic and leaves enough headroom
 ```mermaid
 graph TB
     subgraph "Client Layer"
-        WEB[Web App<br/>Next.js 16]
+        WEB[Web App<br/>Next.js 16.5]
         FLUTTER[Flutter Mobile<br/>Offline-First]
         VOICE[Voice-First UI<br/>Waveform + Barge-in]
     end
@@ -137,8 +137,8 @@ graph TB
         M_LLM[Quantized LLM<br/>Gemma-2-2B Q4_K_M]
         M_EMB[ONNX Embedder<br/>bge-m3 4-bit]
         M_FAISS[FAISS Mobile<br/>Vector Index]
-        M_ASR[Whisper-tiny<br/>Offline ASR]
-        M_TTS[Piper/Sherpa<br/>Offline TTS]
+        M_ASR[whisper.cpp ggml-base-q5_1<br/>Offline ASR]
+        M_TTS[Piper ONNX<br/>Offline TTS]
         M_BUNDLE[Bundle Manager<br/>Delta Sync]
     end
 
@@ -221,12 +221,12 @@ All new capabilities are gated behind feature flags:
 
 | Flag | Scope | Default | Controls |
 |------|-------|---------|----------|
-| `FLAG_QUANTIZATION` | Server | `false` | Quantized model loading, quantized endpoints |
-| `FLAG_OFFLINE_RAG` | Server + Mobile | `false` | Offline RAG pipeline, bundle endpoints, sync |
-| `FLAG_VOICE_FIRST_MOBILE` | Mobile + Frontend | `false` | Voice chat UI, ASR/TTS, vision mode |
-| `FLAG_MOBILE_BUNDLE` | Mobile | `false` | On-device inference, FAISS mobile, bundle enforcement |
-| `FLAG_SPECULATIVE_DECODING` | Server | `false` | Draft model + speculative decode |
-| `FLAG_PREFIX_CACHE` | Server | `false` | KV cache prefix sharing |
+| `QUANTIZATION__ENABLED` | Server | `false` | Quantized model loading, quantized endpoints |
+| `OFFLINE_RAG__ENABLED` | Server + Mobile | `false` | Offline RAG pipeline, bundle endpoints, sync |
+| `VOICE_FIRST__ENABLED` | Mobile + Frontend | `false` | Voice chat UI, ASR/TTS, vision mode |
+| `MOBILE_BUNDLE__ENABLED` | Mobile | `false` | On-device inference, FAISS mobile, bundle enforcement |
+| `QUANTIZATION__SPECULATIVE_DECODING_ENABLED` | Server | `false` | Draft model + speculative decode |
+| `QUANTIZATION__PREFIX_CACHE_ENABLED` | Server | `false` | KV cache prefix sharing |
 
 ## Risk Mitigation
 

@@ -1,7 +1,8 @@
 "use client";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
+import { registerUnauthorizedRedirect } from "@/lib/api-fetch";
 import { apiMe } from "@/lib/auth-api";
 import { useAuthStore } from "@/stores/auth-store";
 import { PaywallModal } from "@/components/billing/paywall-modal";
@@ -10,9 +11,19 @@ import { ToastProvider } from "@/components/ui/toast-provider";
 
 function AuthHydrator() {
   const pathname = usePathname();
+  const router = useRouter();
+  const qc = useQueryClient();
   const setUser = useAuthStore((s) => s.setUser);
   const setHydrated = useAuthStore((s) => s.setHydrated);
   const isAppRoute = Boolean(pathname?.startsWith("/app"));
+
+  useEffect(() => {
+    registerUnauthorizedRedirect((destination) => {
+      qc.clear();
+      router.replace(destination);
+    });
+    return () => registerUnauthorizedRedirect(null);
+  }, [qc, router]);
 
   const me = useQuery({
     queryKey: ["auth", "me"],

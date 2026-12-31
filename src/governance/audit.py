@@ -36,10 +36,43 @@ class AuditEvent:
     details: dict
     model_version: str = ""
     checksum: str = ""  # SHA-256 of event for integrity
+    hash_version: int = 2
 
 
 _DIR_LOCKS: dict[str, threading.Lock] = {}
 _DIR_LOCKS_GUARD = threading.Lock()
+
+
+def _serialize_event_payload(
+    event_type: str,
+    timestamp: str,
+    actor: str,
+    details: dict,
+    model_version: str,
+    hash_version: int,
+) -> str:
+    if type(hash_version) is int and hash_version == 2:
+        return json.dumps(
+            {
+                "v": 2,
+                "type": event_type,
+                "timestamp": timestamp,
+                "actor": actor,
+                "details": details,
+                "model": model_version,
+            },
+            sort_keys=True,
+        )
+    if type(hash_version) is int and hash_version == 1:
+        return json.dumps(
+            {
+                "type": event_type,
+                "actor": actor,
+                "details": details,
+                "model": model_version,
+            }
+        )
+    raise ValueError(f"Unsupported audit hash_version: {hash_version}")
 
 
 def _dir_lock(log_dir: Path) -> threading.Lock:
@@ -81,7 +114,6 @@ class AuditTrail:
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self._lock = _dir_lock(self.log_dir)
         self._lock_path = self.log_dir / ".audit.lock"
-        self._last_checksum = self._load_last_checksum()
 
     @contextmanager
     def _locked(self):
@@ -98,36 +130,54 @@ class AuditTrail:
         for log_file in reversed(log_files):
             last_line = _read_last_nonempty_line(log_file)
             if last_line:
-                return str(json.loads(last_line).get("checksum", ""))
+                try:
+                    parsed = json.loads(last_line)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(f"Malformed audit tail row in {log_file}: {exc}") from exc
+                if not isinstance(parsed, dict):
+                    raise ValueError(
+                        f"Malformed audit tail row in {log_file}: expected JSON object"
+                    )
+                checksum = parsed.get("checksum")
+                if not isinstance(checksum, str) or not checksum:
+                    raise ValueError(f"Malformed audit tail row in {log_file}: missing checksum")
+                return checksum
         return ""
 
-    def _compute_checksum(self, event_data: str) -> str:
+    def _compute_checksum(self, prev_checksum: str, event_data: str) -> str:
         """Chain checksums for tamper detection."""
-        content = f"{self._last_checksum}{event_data}"
+        content = f"{prev_checksum}{event_data}"
         return hashlib.sha256(content.encode()).hexdigest()
 
     def log_event(
         self, event_type: AuditEventType, actor: str, details: dict, model_version: str = ""
     ):
         """Record an audit event."""
-        event_data = json.dumps(
-            {"type": event_type.value, "actor": actor, "details": details, "model": model_version}
-        )
         with self._locked():
-            self._last_checksum = self._load_last_checksum()
-            checksum = self._compute_checksum(event_data)
-            self._last_checksum = checksum
+            now = datetime.now(timezone.utc)
+            timestamp = now.isoformat()
+            event_data = _serialize_event_payload(
+                event_type=event_type.value,
+                timestamp=timestamp,
+                actor=actor,
+                details=details,
+                model_version=model_version,
+                hash_version=2,
+            )
+            prev_checksum = self._load_last_checksum()
+            checksum = self._compute_checksum(prev_checksum, event_data)
 
             event = AuditEvent(
                 event_type=event_type.value,
-                timestamp=datetime.now(timezone.utc).isoformat(),
+                timestamp=timestamp,
                 actor=actor,
                 details=details,
                 model_version=model_version,
                 checksum=checksum,
+                hash_version=2,
             )
 
-            log_file = self.log_dir / f"audit_{datetime.now(timezone.utc).strftime('%Y-%m')}.jsonl"
+            log_file = self.log_dir / f"audit_{now.strftime('%Y-%m')}.jsonl"
             with open(log_file, "a") as f:
                 f.write(json.dumps(asdict(event)) + "\n")
                 f.flush()
@@ -175,44 +225,67 @@ class AuditTrail:
             prev_checksum = ""
 
             for log_file in log_files:
-                with open(log_file) as f:
-                    for line in f:
-                        stripped = line.strip()
-                        if not stripped:
-                            continue
-                        event = json.loads(stripped)
-                        event_data = json.dumps(
-                            {
-                                "type": event["event_type"],
-                                "actor": event["actor"],
-                                "details": event["details"],
-                                "model": event["model_version"],
-                            }
-                        )
-                        expected = hashlib.sha256(
-                            f"{prev_checksum}{event_data}".encode()
-                        ).hexdigest()
-                        if event["checksum"] != expected:
-                            logger.error(f"Integrity check FAILED at {event['timestamp']}")
-                            return False
-                        prev_checksum = event["checksum"]
+                try:
+                    with open(log_file, encoding="utf-8") as f:
+                        for line in f:
+                            stripped = line.strip()
+                            if not stripped:
+                                continue
+                            event = json.loads(stripped)
+                            if not isinstance(event, dict):
+                                raise ValueError("expected JSON object")
+                            hash_version = event.get("hash_version", 1)
+                            event_data = _serialize_event_payload(
+                                event_type=event["event_type"],
+                                timestamp=event["timestamp"],
+                                actor=event["actor"],
+                                details=event["details"],
+                                model_version=event["model_version"],
+                                hash_version=hash_version,
+                            )
+                            checksum = event["checksum"]
+                            if not isinstance(checksum, str):
+                                raise ValueError("checksum must be a string")
+                            expected = hashlib.sha256(
+                                f"{prev_checksum}{event_data}".encode()
+                            ).hexdigest()
+                            if checksum != expected:
+                                logger.error(f"Integrity check FAILED at {event['timestamp']}")
+                                return False
+                            prev_checksum = checksum
+                except (
+                    OSError,
+                    UnicodeDecodeError,
+                    json.JSONDecodeError,
+                    KeyError,
+                    TypeError,
+                    ValueError,
+                ) as exc:
+                    logger.error(f"Integrity check FAILED: malformed audit log {log_file} ({exc})")
+                    return False
 
         logger.info("Audit trail integrity verified")
         return True
 
     def get_events(self, event_type: AuditEventType = None, limit: int = 100) -> list[dict]:
         """Query recent audit events."""
+        if limit <= 0:
+            return []
         events = []
-        log_files = sorted(self.log_dir.glob("audit_*.jsonl"), reverse=True)
+        with self._locked():
+            log_files = sorted(self.log_dir.glob("audit_*.jsonl"), reverse=True)
 
-        for log_file in log_files:
-            with open(log_file) as f:
-                for line in f:
-                    event = json.loads(line.strip())
-                    if event_type is None or event["event_type"] == event_type.value:
-                        events.append(event)
-                    if len(events) >= limit:
-                        return events
+            for log_file in log_files:
+                with open(log_file) as f:
+                    for line in f:
+                        stripped = line.strip()
+                        if not stripped:
+                            continue
+                        event = json.loads(stripped)
+                        if event_type is None or event["event_type"] == event_type.value:
+                            events.append(event)
+                        if len(events) >= limit:
+                            return events
         return events
 
 

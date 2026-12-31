@@ -344,8 +344,8 @@ def traced(
         def predict(self, image):
             ...
 
-        @traced("llm.gemini")
-        async def invoke_gemini(prompt):
+        @traced("llm.local_gguf")
+        async def invoke_local_gguf(prompt):
             ...
     """
 

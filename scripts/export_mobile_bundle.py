@@ -48,8 +48,9 @@ COMPONENT_BUDGETS_MB = {
     "quantized_llm": 400,  # Gemma-2-2B Q4_K_M or distilled 3B
     "embedder_onnx": 80,  # bge-m3 4-bit ONNX
     "faiss_index": 80,  # FAISS vector index
-    "voice_asr": 75,  # Whisper-tiny
-    "voice_tts": 60,  # Piper/Sherpa TTS
+    "voice_asr": 75,
+    "voice_tts": 70,
+    "voice_tts_config": 1,
     "assets": 30,  # Passage data, configs, metadata
     "flutter_app": 75,  # Flutter app overhead
 }
@@ -217,8 +218,8 @@ def discover_components(
 
     # Voice models (optional)
     if include_voice:
-        # ASR (Whisper-tiny)
         asr_candidates = [
+            _PROJECT_ROOT / "models" / "voice" / "ggml-base-q5_1.bin",
             _PROJECT_ROOT / "models" / "voice" / "whisper-tiny.onnx",
             _PROJECT_ROOT / "models" / "voice" / "whisper-tiny.bin",
         ]
@@ -244,13 +245,35 @@ def discover_components(
                 )
             )
 
-        # TTS (Piper/Sherpa)
         tts_candidates = [
+            _PROJECT_ROOT / "models" / "voice" / "en_US-lessac-medium.onnx",
             _PROJECT_ROOT / "models" / "voice" / "piper-en-ug.onnx",
             _PROJECT_ROOT / "models" / "voice" / "sherpa-tts.onnx",
         ]
         for candidate in tts_candidates:
             if candidate.exists():
+                piper_cfg = candidate.with_name(f"{candidate.name}.json")
+                if not piper_cfg.is_file():
+                    logger.warning(
+                        "Skipping voice_tts %s: missing required companion config %s",
+                        candidate,
+                        piper_cfg,
+                    )
+                    components.append(
+                        BundleComponent(
+                            name="voice_tts",
+                            budget_mb=COMPONENT_BUDGETS_MB["voice_tts"],
+                            included=False,
+                        )
+                    )
+                    components.append(
+                        BundleComponent(
+                            name="voice_tts_config",
+                            budget_mb=COMPONENT_BUDGETS_MB["voice_tts_config"],
+                            included=False,
+                        )
+                    )
+                    break
                 components.append(
                     BundleComponent(
                         name="voice_tts",
@@ -261,12 +284,29 @@ def discover_components(
                         sha256=sha256_file(candidate),
                     )
                 )
+                components.append(
+                    BundleComponent(
+                        name="voice_tts_config",
+                        source_path=str(piper_cfg),
+                        size_mb=file_size_mb(piper_cfg),
+                        budget_mb=COMPONENT_BUDGETS_MB["voice_tts_config"],
+                        included=True,
+                        sha256=sha256_file(piper_cfg),
+                    )
+                )
                 break
         else:
             components.append(
                 BundleComponent(
                     name="voice_tts",
                     budget_mb=COMPONENT_BUDGETS_MB["voice_tts"],
+                    included=False,
+                )
+            )
+            components.append(
+                BundleComponent(
+                    name="voice_tts_config",
+                    budget_mb=COMPONENT_BUDGETS_MB["voice_tts_config"],
                     included=False,
                 )
             )
@@ -353,8 +393,11 @@ def build_bundle(
             shutil.copytree(src, dest, dirs_exist_ok=True)
         else:
             dest.parent.mkdir(parents=True, exist_ok=True)
-            # Use the original file extension
-            dest_file = flutter_assets / f"{comp.name}{src.suffix}"
+            dest_file = flutter_assets / (
+                "voice_tts.onnx.json"
+                if comp.name == "voice_tts_config"
+                else f"{comp.name}{src.suffix}"
+            )
             shutil.copy2(src, dest_file)
 
         total_size += comp.size_mb
@@ -617,15 +660,9 @@ class BundleManager {
     return false;
   }
 
-  /// Verify the integrity of the local bundle.
+  /// Placeholder: throws [UnimplementedError] until per-component SHA-256 verification is wired.
   Future<bool> verifyIntegrity() async {
-    if (_localBundlePath == null) return false;
-
-    final manifestFile = File('$_localBundlePath/bundle_manifest.json');
-    if (!await manifestFile.exists()) return false;
-
-    // TODO: Verify SHA-256 of each component against manifest
-    return true;
+    throw UnimplementedError('Bundle SHA-256 component verification is not wired yet.');
   }
 
   /// Perform delta sync — only download changed chunks.
@@ -739,14 +776,15 @@ class SyncService {
     (flutter_root / "lib" / "voice" / "voice_service.dart").write_text("""import 'dart:async';
 import 'dart:typed_data';
 
-/// Voice-first interface service for offline ASR + TTS.
+/// Placeholder interface for offline ASR + TTS.
 ///
-/// Uses Whisper-tiny (ONNX) for speech recognition and Piper/Sherpa
-/// for text-to-speech, both running entirely on-device.
+/// All methods throw [UnimplementedError] until native `whisper.cpp`
+/// (`ggml-base-q5_1.bin`) and Piper ONNX (+ `.onnx.json` + `espeak-ng`)
+/// bindings are wired.
 class VoiceService {
   static VoiceService? _instance;
-  bool _asrReady = false;
-  bool _ttsReady = false;
+  final bool _asrReady = false;
+  final bool _ttsReady = false;
 
   VoiceService._();
 
@@ -758,40 +796,33 @@ class VoiceService {
   bool get isASRReady => _asrReady;
   bool get isTTSReady => _ttsReady;
 
-  /// Initialize on-device ASR (Whisper-tiny ONNX).
+  /// Initialize on-device ASR (whisper.cpp ggml-base-q5_1.bin via FFI).
   Future<void> initializeASR({String? modelPath}) async {
-    // TODO: Load Whisper-tiny ONNX model via onnxruntime_mobile
-    // TODO: Initialize audio preprocessor (mel spectrogram)
-    _asrReady = true;
+    throw UnimplementedError(
+      'On-device whisper.cpp FFI binding for ggml-base-q5_1.bin is not wired yet.',
+    );
   }
 
-  /// Initialize on-device TTS (Piper/Sherpa ONNX).
+  /// Initialize on-device TTS (Piper ONNX + companion .onnx.json + espeak-ng).
   Future<void> initializeTTS({String? modelPath, String language = 'en-ug'}) async {
-    // TODO: Load Piper ONNX model for Ugandan English
-    // TODO: Initialize audio postprocessor
-    _ttsReady = true;
+    throw UnimplementedError(
+      'On-device Piper ONNX + companion .onnx.json + espeak-ng runtime is not wired yet.',
+    );
   }
 
   /// Transcribe audio buffer to text (offline).
   Future<String> transcribe(Float32List audioData, {int sampleRate = 16000}) async {
-    if (!_asrReady) throw StateError('ASR not initialized');
-    // TODO: Run Whisper-tiny inference
-    // TODO: Apply Ugandan English accent adaptation
-    return '';
+    throw UnimplementedError('whisper.cpp ggml-base-q5_1 transcription is not wired yet.');
   }
 
   /// Synthesize text to audio (offline).
   Future<Float32List> synthesize(String text, {double speed = 1.0}) async {
-    if (!_ttsReady) throw StateError('TTS not initialized');
-    // TODO: Run Piper TTS inference
-    // TODO: Apply speech rate adjustment
-    return Float32List(0);
+    throw UnimplementedError('Piper ONNX synthesis is not wired yet.');
   }
 
   /// Start real-time streaming transcription.
   Stream<String> streamTranscribe() async* {
-    // TODO: Implement VAD + chunked Whisper inference
-    // TODO: Yield partial transcriptions as they arrive
+    throw UnimplementedError('Streaming whisper.cpp VAD transcription is not wired yet.');
   }
 }
 """)
@@ -1069,7 +1100,7 @@ def main() -> None:
     parser.add_argument(
         "--include-voice",
         action="store_true",
-        help="Include voice models (Whisper-tiny + Piper TTS) in bundle",
+        help="Include voice models (whisper.cpp ggml-base-q5_1 + Piper ONNX TTS) in bundle",
     )
     parser.add_argument(
         "--version",

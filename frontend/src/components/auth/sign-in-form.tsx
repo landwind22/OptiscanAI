@@ -5,12 +5,12 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { apiRequestMagicLink, apiSignIn } from "@/lib/auth-api";
 import { useAuthStore } from "@/stores/auth-store";
-import { ApiError } from "@/lib/api-fetch";
+import { ApiError, safeNextPath } from "@/lib/api-fetch";
 
 export function SignInForm() {
   const router = useRouter();
   const params = useSearchParams();
-  const next = params.get("next") || "/app/dashboard";
+  const next = safeNextPath(params.get("next"));
   const qc = useQueryClient();
   const setUser = useAuthStore((s) => s.setUser);
 

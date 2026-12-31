@@ -212,7 +212,9 @@ def test_no_cloud_model_api_keys_in_docker_k8s_ci_or_pyproject():
         ".github/workflows/deploy-hf-spaces.yml",
         ".github/scripts/crane_deploy.py",
         "pyproject.toml",
+        "requirements.txt",
         ".env.example",
+        "docs/24-environment-variables.md",
     ]
     forbidden = (
         "GEMINI_API_KEY",
@@ -401,6 +403,148 @@ def test_audit_trail_concurrent_multi_instance_integrity(tmp_path: Path):
     verifier = AuditTrail(log_dir=str(tmp_path))
     assert verifier.verify_integrity() is True
     assert len(verifier.get_events(limit=50)) == 30
+
+
+def test_audit_trail_detects_timestamp_tampering(tmp_path: Path):
+    trail = AuditTrail(log_dir=str(tmp_path))
+    trail.log_event(AuditEventType.HUMAN_REVIEW, "dr-test", {"decision": "confirmed"})
+    assert trail.verify_integrity() is True
+
+    log_file = next(tmp_path.glob("audit_*.jsonl"))
+    row = json.loads(log_file.read_text().strip())
+    assert row["hash_version"] == 2
+    row["timestamp"] = "1999-01-01T00:00:00+00:00"
+    log_file.write_text(json.dumps(row) + "\n")
+
+    assert AuditTrail(log_dir=str(tmp_path)).verify_integrity() is False
+
+    row.pop("hash_version")
+    log_file.write_text(json.dumps(row) + "\n")
+    assert AuditTrail(log_dir=str(tmp_path)).verify_integrity() is False
+
+
+def test_audit_trail_verifies_legacy_v1_and_mixed_v2_chain(tmp_path: Path):
+    legacy_payload = json.dumps(
+        {
+            "type": AuditEventType.MODEL_DEPLOYED.value,
+            "actor": "legacy-system",
+            "details": {"environment": "staging"},
+            "model": "v1.0",
+        }
+    )
+    legacy_checksum = hashlib.sha256(legacy_payload.encode()).hexdigest()
+    legacy_row = {
+        "event_type": AuditEventType.MODEL_DEPLOYED.value,
+        "timestamp": "2025-01-01T00:00:00+00:00",
+        "actor": "legacy-system",
+        "details": {"environment": "staging"},
+        "model_version": "v1.0",
+        "checksum": legacy_checksum,
+    }
+    log_file = tmp_path / "audit_2025-01.jsonl"
+    log_file.write_text(json.dumps(legacy_row) + "\n\n")
+
+    trail = AuditTrail(log_dir=str(tmp_path))
+    trail.log_event(AuditEventType.HUMAN_REVIEW, "dr-test", {"decision": "confirmed"})
+    assert trail.verify_integrity() is True
+    assert len(trail.get_events(limit=10)) == 2
+
+    tampered = dict(legacy_row, details={"environment": "production"})
+    log_file.write_text(json.dumps(tampered) + "\n\n")
+    assert AuditTrail(log_dir=str(tmp_path)).verify_integrity() is False
+
+
+def test_audit_trail_fails_closed_on_malformed_rows_and_zero_limit(tmp_path: Path):
+    trail = AuditTrail(log_dir=str(tmp_path))
+    trail.log_event(AuditEventType.HUMAN_REVIEW, "dr-test", {"decision": "confirmed"})
+    assert trail.get_events(limit=0) == []
+
+    log_file = next(tmp_path.glob("audit_*.jsonl"))
+    log_file.write_text('{"event_type": "human_review"}\n')
+    assert AuditTrail(log_dir=str(tmp_path)).verify_integrity() is False
+
+    log_file.write_text("{not-json\n")
+    assert AuditTrail(log_dir=str(tmp_path)).verify_integrity() is False
+    with pytest.raises(ValueError, match="Malformed audit tail"):
+        AuditTrail(log_dir=str(tmp_path)).log_event(
+            AuditEventType.HUMAN_REVIEW, "dr-test", {"decision": "confirmed"}
+        )
+
+    log_file.write_text("[]\n")
+    assert AuditTrail(log_dir=str(tmp_path)).verify_integrity() is False
+    with pytest.raises(ValueError, match="expected JSON object"):
+        AuditTrail(log_dir=str(tmp_path)).log_event(
+            AuditEventType.HUMAN_REVIEW, "dr-test", {"decision": "confirmed"}
+        )
+
+    log_file.write_bytes(b"\xff\xfe\n")
+    assert AuditTrail(log_dir=str(tmp_path)).verify_integrity() is False
+
+
+def test_mobile_bundle_tracks_piper_config_json_in_manifest(tmp_path: Path, monkeypatch):
+    import tarfile
+
+    import scripts.export_mobile_bundle as mb
+
+    voice_dir = tmp_path / "models" / "voice"
+    voice_dir.mkdir(parents=True)
+    onnx_path = voice_dir / "en_US-lessac-medium.onnx"
+    cfg_path = voice_dir / "en_US-lessac-medium.onnx.json"
+    onnx_path.write_bytes(b"fake-onnx-model" * 1024)
+    cfg_path.write_text('{"audio": {"sample_rate": 22050}}')
+
+    monkeypatch.setattr(mb, "_PROJECT_ROOT", tmp_path)
+    components = mb.discover_components(include_voice=True)
+    by_name = {c.name: c for c in components}
+    assert by_name["voice_tts"].included is True
+    assert by_name["voice_tts_config"].included is True
+    assert by_name["voice_tts_config"].sha256 == mb.sha256_file(cfg_path)
+
+    out_dir = tmp_path / "bundle_out"
+    manifest = mb.build_bundle(components, out_dir, max_size_mb=800, version="test")
+    expected_total = round(sum(c["size_mb"] for c in manifest.components if c["included"]), 2)
+    assert manifest.total_size_mb == expected_total
+
+    archive_path = out_dir / "retinalai_mobile_vtest.tar.gz"
+    with tarfile.open(archive_path, "r:gz") as tar:
+        names = tar.getnames()
+    assert any(n.endswith("flutter_assets/models/voice_tts.onnx.json") for n in names)
+
+    cfg_path.unlink()
+    missing_cfg = {c.name: c for c in mb.discover_components(include_voice=True)}
+    assert missing_cfg["voice_tts"].included is False
+    assert missing_cfg["voice_tts_config"].included is False
+
+
+@pytest.mark.asyncio
+async def test_system_info_compliance_reflects_runtime_settings(monkeypatch):
+    monkeypatch.setattr(settings, "regulatory_mode", "research")
+    monkeypatch.setattr(settings.model_card, "auto_generate", False)
+    monkeypatch.setattr(settings.fairness, "enabled", False)
+    monkeypatch.setattr(settings.privacy, "enabled", True)
+    monkeypatch.setattr(settings.drift, "enabled", False)
+    monkeypatch.setattr(settings.offline_rag, "enabled", False)
+    monkeypatch.setattr(llm, "check_local_llm_health", AsyncMock(return_value={"reachable": False}))
+    monkeypatch.setattr(llm, "check_embedding_health", AsyncMock(return_value={"reachable": False}))
+    monkeypatch.setattr(
+        llm,
+        "get_runtime_status",
+        lambda: {
+            "active_provider": "deterministic_rules",
+            "active_model": "none",
+            "fallback_chain": ["deterministic_rules"],
+            "circuit_breakers": {},
+            "cache": {},
+        },
+    )
+
+    info = await analytics.system_info()
+    assert info["capabilities"]["drift_detection"] is False
+    assert info["compliance"]["eu_ai_act"] == "pre_conformity"
+    assert info["compliance"]["fda_samd"] == "pre_submission"
+    assert info["compliance"]["data_governance"] is True
+    assert info["compliance"]["model_cards"] is False
+    assert info["compliance"]["fairness_evaluation"] is False
 
 
 @pytest.mark.asyncio

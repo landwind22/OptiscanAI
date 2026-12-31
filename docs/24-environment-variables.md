@@ -39,6 +39,7 @@ pydantic-settings classes in `backend/app/core/config.py`.
 | `CORS_ORIGINS` | (unset) | JSON list of allowed origins |
 | `LOG_LEVEL` / `LOG_FORMAT` | `INFO` / `json` | `json` \| `text` |
 | `RATE_LIMIT_PER_MINUTE` | `60` | Per-IP token bucket |
+| `SLA_MAX_LATENCY_P99_MS` | (auto: `500` CPU / `100` GPU) | Optional override for `/health/model` p99 latency SLA target |
 | `PREDICTION_LOG_DIR` | `logs/predictions` | |
 | `MAX_UPLOAD_SIZE` | `10485760` | Bytes (10 MB) |
 
@@ -52,18 +53,29 @@ pydantic-settings classes in `backend/app/core/config.py`.
 | `JWT_ACCESS_TTL_SECONDS` | `900` | Access token TTL |
 | `JWT_REFRESH_TTL_SECONDS` | `2592000` | Refresh token TTL (30 d) |
 
-## Agentic AI (LLM fallback chain: Gemini → deterministic)
+## Agentic AI (Local GGUF fallback chain: `local_gguf` → `deterministic_rules`)
 
-| Variable | Notes |
-| --- | --- |
-| `GEMINI_API_KEY` | Google AI Studio key. Unset ⇒ deterministic rules only |
-| `GEMINI_MODEL` | Model pin. Default `gemini-3.7-flash` |
-| `GEMINI_TEMPERATURE` | Sampling temperature. Default `0.3` |
-| `GEMINI_RPM` | Client-side requests/minute throttle for the free tier. Default `10`; `0` disables |
-| `GEMINI_THINKING_HEADROOM`, `GEMINI_MIN_OUTPUT_TOKENS` | Reasoning-token headroom added to each caller's answer budget (`1536` / `2048`). Gemini 3.x bills thinking against `max_output_tokens` and ignores `thinking_budget=0`, so too little headroom truncates replies mid-sentence |
-| `AGENT_MONITOR_INTERVAL`, `AGENT_GOVERNANCE_INTERVAL` | Scheduling (seconds) |
+No external cloud LLM or voice API keys are used. The runtime connects only to
+local OpenAI-compatible `llama-server` endpoints (unauthenticated loopback /
+cluster-internal services) and falls back deterministically when disabled or
+unreachable.
 
-> Keep provider keys as secrets/env only — never log them or place them in URLs.
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `LOCAL_LLM__ENABLED` | `false` | Enable local quantized GGUF chat and embedding servers |
+| `LOCAL_LLM__BASE_URL` | `http://127.0.0.1:18081/v1` | Local `llama-server` chat completion base URL |
+| `LOCAL_LLM__MODEL` | `Qwen3-8B-Q4_K_M` | Local chat model alias |
+| `LOCAL_LLM__MODEL_PATH` | `""` | Optional local GGUF chat model path metadata |
+| `LOCAL_LLM__EMBEDDING_URL` | `http://127.0.0.1:18082/v1` | Local `llama-server` embedding base URL |
+| `LOCAL_LLM__EMBEDDING_MODEL` | `bge-m3-q8_0` | Local embedding model alias |
+| `LOCAL_LLM__EMBEDDING_MODEL_PATH` | `""` | Optional local GGUF embedding model path metadata |
+| `LOCAL_LLM__TEMPERATURE` | `0.2` | Sampling temperature for local generation |
+| `LOCAL_LLM__MAX_CONCURRENT` | `1` | Max concurrent local generation calls |
+| `LOCAL_LLM__DISABLE_THINKING` | `true` | Pass `chat_template_kwargs: {"enable_thinking": false}` for deterministic clinical output |
+| `LOCAL_LLM__TIMEOUT_SECONDS` | `60.0` | HTTP timeout for local generation calls |
+| `LOCAL_LLM__CACHE_TTL_SECONDS` | `300` | In-memory TTL cache for identical prompts |
+| `LOCAL_LLM__CACHE_MAX_ENTRIES` | `64` | Max cached local LLM responses |
+| `AGENT_MONITOR_INTERVAL`, `AGENT_GOVERNANCE_INTERVAL` | `60` / `300` | Scheduling (seconds) |
 
 ## Fundus Gate v2 (`FUNDUS_GATE__*`)
 
@@ -91,8 +103,7 @@ pydantic-settings classes in `backend/app/core/config.py`.
 | --- | --- |
 | `OFFLINE_RAG__*` | `ENABLED`, `INDEX_DIR`, `SOURCE_DIR`, `BUNDLES_DIR`, `EMBEDDER_PATH`, `TOP_K`, `SIMILARITY_THRESHOLD`, `SYNC_INTERVAL_S`, `COMPRESSION`, `TARGET_BUNDLE_SIZE_MB` |
 | `QUANTIZATION__*` | `ENABLED`, `ACTIVE_FORMAT` (`gguf_q4_k_m`\|`awq_4bit`\|`onnx_int8`), `TORCH_COMPILE_*`, `VLLM_ENABLED`, `MAX_FAITHFULNESS_DROP`, `MAX_P95_LATENCY_MS`, … |
-| `VOICE_FIRST__*` | `ENABLED`, `DEFAULT_LANGUAGE` (`en-ug`), `ASR_MODEL(_PATH)`, `TTS_ENGINE`/`TTS_MODEL_PATH`, `VAD_SENSITIVITY`, `BARGE_IN_ENABLED`, `SPEECH_RATE` |
-| `SUNBIRD__*` | `ENABLED`, `API_URL`, `API_TOKEN`, `FALLBACK_API_TOKEN`, `USERNAME`, `FALLBACK_USERNAME`, `TIMEOUT_S` (60), `RETRIES` — Sunbird AI cloud ASR/TTS/translation, tried only when the local whisper/piper models return nothing. Covers **English plus** lg/nyn/ach/sw/teo/lgg: faster-whisper and piper are in the optional `voice` extra that the deploy images do not install, so without this tier a deployed image has no speech at all. Two tokens: failover needs both, and on one account a quota `429` silently drops narration with nothing to fall back to |
+| `VOICE_FIRST__*` | `ENABLED`, `DEFAULT_LANGUAGE` (`en-ug`), `ASR_BACKEND` (`whisper_cpp` \| `faster_whisper` \| `auto`), `ASR_MODEL` (`ggml-base-q5_1`), `ASR_MODEL_PATH` (`models/voice/ggml-base-q5_1.bin` locally; `/opt/voice-models/ggml-base-q5_1.bin` in Docker images), `TTS_ENGINE` (`piper` \| `gguf_tts` \| `auto`), `TTS_MODEL_PATH` (`models/voice/en_US-lessac-medium.onnx` locally; `/opt/voice-models/en_US-lessac-medium.onnx` in Docker images), `TTS_GGUF_URL` (optional local OpenAI-compatible speech endpoint), `VAD_SENSITIVITY`, `BARGE_IN_ENABLED`, `SPEECH_RATE`, `MAX_RECORDING_SECONDS` (`30.0`). All three Dockerfiles install `".[voice]"` (`pywhispercpp`, `piper-tts`), `cmake`, and `espeak-ng`, and verify SHA-256 digests under `/opt/voice-models/` |
 | `MOBILE_BUNDLE__*` | `ENABLED`, `MAX_BUNDLE_SIZE_MB`, `TARGET_MODEL`, `INCLUDE_VOICE_MODELS`, `MIN_ANDROID_SDK`, `MIN_RAM_MB` |
 
 ## Phase 6 — Subscription billing (SaaS layer)
@@ -125,6 +136,7 @@ bundle at build time** (never put secrets here). Defined in `frontend/.env.local
 | Variable | Example | Notes |
 | --- | --- | --- |
 | `NEXT_PUBLIC_API_URL` | `http://localhost:8080` (dev) / `https://www.optiscan.makstartup.com` (prod) | Backend base URL. Left empty in the Docker build — nginx proxies `/api`. |
+| `NEXT_PUBLIC_WS_URL` | _(unset)_ | Optional WebSocket base URL override for `/v1/voice/stream` (falls back to `NEXT_PUBLIC_API_URL`, then same-origin `window.location.host`). |
 
 ## CI / deploy secrets (GitHub Actions)
 
