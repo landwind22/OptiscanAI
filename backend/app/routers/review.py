@@ -56,6 +56,12 @@ async def resolve_review(request_id: str, body: ReviewDecisionRequest):
             400, f"Invalid decision. Must be one of: {[d.value for d in ReviewDecision]}"
         )
 
+    if decision in (ReviewDecision.MODIFIED, ReviewDecision.REJECTED) and not body.notes.strip():
+        raise HTTPException(
+            400,
+            "Clinical justification notes are required when modifying or rejecting a prediction.",
+        )
+
     success = review_gate.resolve(request_id, body.reviewer, decision, body.notes)
     if not success:
         raise HTTPException(404, f"Review {request_id} not found")

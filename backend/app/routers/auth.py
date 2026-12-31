@@ -6,6 +6,7 @@ existing internal callers; new callers should use ``/login`` instead.
 
 from __future__ import annotations
 
+import hmac
 import logging
 from typing import Optional
 
@@ -136,6 +137,13 @@ async def _build_me_response(
     )
 
 
+async def _maybe_promote_superuser(db: AsyncSession, user: User) -> None:
+    _su = {normalize_email(e) for e in settings.superuser_emails.split(",") if e}
+    if _su and not user.is_superuser and user.email_normalized in _su:
+        user.is_superuser = True
+        logger.info("Granted is_superuser to %s via SUPERUSER_EMAILS", user.email)
+
+
 async def _issue_session(
     db: AsyncSession,
     response: Response,
@@ -143,13 +151,7 @@ async def _issue_session(
     org: Organization,
     role: str,
 ) -> AuthSuccessResponse:
-    # Platform-superuser bootstrap: promote emails listed in SUPERUSER_EMAILS.
-    # Idempotent and runs on every register/login/refresh, so it re-applies even
-    # after an ephemeral-DB reset. get_db commits the change on success.
-    _su = {normalize_email(e) for e in settings.superuser_emails.split(",") if e}
-    if _su and not user.is_superuser and user.email_normalized in _su:
-        user.is_superuser = True
-        logger.info("Granted is_superuser to %s via SUPERUSER_EMAILS", user.email)
+    await _maybe_promote_superuser(db, user)
     access, refresh, _refresh_ttl = await issue_token_pair(db, user, org, role)
     _set_auth_cookies(response, access_token=access, refresh_token=refresh)
     me = await _build_me_response(db, user, org, role)
@@ -207,6 +209,7 @@ async def refresh(
     if not os_refresh:
         raise HTTPException(status_code=401, detail="Missing refresh token")
     user, org, access, new_refresh = await rotate_refresh_token(db, os_refresh)
+    await _maybe_promote_superuser(db, user)
     _set_auth_cookies(response, access_token=access, refresh_token=new_refresh)
 
     from backend.app.models.membership import Membership, MembershipStatus
@@ -329,12 +332,17 @@ async def legacy_token(request: _LegacyTokenRequest):
 
     New integrations should use POST /login or POST /register.
     """
+    if settings.environment == "production":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Legacy token endpoint is disabled in production",
+        )
     if not settings.auth_enabled:
         return _LegacyTokenResponse(
             access_token=create_access_token("anonymous", role="admin"),
             expires_in=settings.jwt_access_ttl_seconds,
         )
-    if request.api_key != settings.jwt_secret:
+    if not hmac.compare_digest(request.api_key, settings.jwt_secret):
         raise HTTPException(status_code=401, detail="Invalid API key")
     token = create_access_token(
         subject="api_user",

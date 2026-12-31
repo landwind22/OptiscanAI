@@ -11,6 +11,7 @@ The graph has 6 nodes:
 The LLM decides at the 'triage' and 'report' nodes. Everything else is deterministic.
 """
 
+import asyncio
 import logging
 from datetime import datetime, timezone
 from typing import Any, Literal, TypedDict
@@ -19,7 +20,9 @@ from langgraph.graph import END, StateGraph
 
 from src.agents import llm
 from src.agents.event_bus import Event, EventType, event_bus
+from src.narrator.guided_narrator import ClinicalGuardrailEngine
 from src.narrator.service import narrate as narrate_locally
+from src.narrator.service import with_disclosure
 from src.triage import get_model as get_triage_model
 
 logger = logging.getLogger(__name__)
@@ -79,13 +82,12 @@ class ScreeningState(TypedDict, total=False):
 
 
 async def classify_node(state: ScreeningState) -> dict:
-    """Node 1: Run model inference. Always deterministic (GPU inference)."""
     from backend.app.core.model_service import model_service
 
     image = state["image"]
     threshold = state.get("threshold")
 
-    result = model_service.predict(image, threshold=threshold)
+    result = await asyncio.to_thread(model_service.predict, image, threshold=threshold)
 
     return {
         "predictions": result.get("predictions", []),
@@ -351,36 +353,55 @@ async def report_node(state: ScreeningState) -> dict:
     referral = state.get("referral_priority", "FOLLOW_UP")
     scan_id = state.get("scan_id", "unknown")
 
-    # 1. Local compact narrator — offline, no provider dependency. Opt-in via
-    #    NARRATOR_ENABLED; returns None when disabled/unavailable so the existing
-    #    LLM -> template chain below is untouched. The AI-disclosure sentence is
-    #    appended by the service, not trusted to the model.
     clinical_narrative = narrate_locally(predictions, triage.get("priority", referral)) or ""
+    narrative_source = "compact_narrator" if clinical_narrative else "template_fallback"
+    llm_provider = "none"
+    llm_model = ""
+    llm_used = bool(state.get("llm_used", False))
 
-    # 2. Try the LLM for a natural-language report
     if not clinical_narrative and llm.is_available() and len(predictions) > 0:
-        disease_list = ", ".join(f"{p['name']} ({p['probability']:.0%})" for p in predictions[:8])
-        adjustments = reasoning.get("adjustments", [])
-        adj_text = (
-            "; ".join(f"{a['code']} boosted +{a['boost']:.1%}" for a in adjustments[:5])
-            if adjustments
-            else "none"
+        disease_list = ", ".join(
+            f"{p['name']} ({p['code']} {p['probability']:.0%})" for p in predictions[:5]
+        )
+        history = state.get("history_extraction") or {}
+        history_parts = []
+        if history.get("conditions"):
+            history_parts.append("conditions=" + ", ".join(history["conditions"][:4]))
+        if history.get("symptoms"):
+            history_parts.append("symptoms=" + ", ".join(history["symptoms"][:4]))
+        if history.get("duration"):
+            history_parts.append(f"duration={history['duration']}")
+        history_text = "; ".join(history_parts) if history_parts else "none"
+
+        prompt = (
+            f"Write strictly 2 concise clinical sentences (under 70 words) for an ophthalmologist.\n"
+            f"Detected: {disease_list}\n"
+            f"History: {history_text}\n"
+            f"Priority: {triage.get('priority', referral)}\n"
+            f"Mention disease codes, probabilities, and next step."
         )
 
-        prompt = f"""Write a concise clinical screening report (3-4 sentences) for this retinal scan.
-
-Scan ID: {scan_id}
-Detected: {disease_list}
-Referral: {triage.get('priority', referral)}
-KG Adjustments: {adj_text}
-Triage reasoning: {triage.get('reasoning', '')}
-
-Write as if you are documenting findings for the referring ophthalmologist.
-Be specific about disease codes and probabilities. End with a clear recommendation."""
-
-        response = await llm.invoke(prompt, max_tokens=300)
-        if not response["fallback"]:
+        response = await llm.invoke(prompt, max_tokens=180)
+        if not response["fallback"] and response.get("text"):
             clinical_narrative = response["text"]
+            llm_provider = response.get("provider", "llm")
+            llm_model = response.get("model", "")
+            narrative_source = llm_provider
+            llm_used = True
+
+    raw_narrative = clinical_narrative or _template_narrative(predictions, referral, triage)
+    guardrails = ClinicalGuardrailEngine()
+    sanitized_narrative, guardrail_violations = guardrails.sanitize_text(raw_narrative)
+    grounding = guardrails.verify_grounding(
+        sanitized_narrative,
+        detected_codes={p["code"] for p in predictions},
+        detected_names={p["name"] for p in predictions},
+    )
+    if not grounding["is_grounded"]:
+        guardrail_violations.extend(
+            f"ungrounded:{name}" for name in grounding["hallucinated_diseases"]
+        )
+    final_narrative = with_disclosure(sanitized_narrative)
 
     # Build structured report
     report = {
@@ -392,14 +413,17 @@ Be specific about disease codes and probabilities. End with a clear recommendati
             {"code": p["code"], "name": p["name"], "probability": round(p["probability"], 3)}
             for p in predictions[:10]
         ],
-        "clinical_narrative": clinical_narrative
-        or _template_narrative(predictions, referral, triage),
+        "clinical_narrative": final_narrative,
+        "narrative_source": narrative_source,
+        "llm_provider": llm_provider,
+        "llm_model": llm_model,
+        "guardrail_violations": guardrail_violations,
         "triage": triage,
         "kg_adjustments": len(reasoning.get("adjustments", [])),
         "explainability_run": state.get("explainability") is not None,
         "flagged_for_review": state.get("review", {}).get("flagged", False),
         "steps_completed": state.get("steps_completed", []) + ["report"],
-        "llm_powered": state.get("llm_used", False),
+        "llm_powered": llm_used,
     }
 
     # Emit final event
@@ -411,13 +435,14 @@ Be specific about disease codes and probabilities. End with a clear recommendati
                 "scan_id": scan_id,
                 "diseases_detected": len(predictions),
                 "referral_priority": report["referral_priority"],
-                "llm_used": state.get("llm_used", False),
+                "llm_used": llm_used,
+                "narrative_source": narrative_source,
                 "steps": len(report["steps_completed"]),
             },
         )
     )
 
-    return {"report": report}
+    return {"report": report, "llm_used": llm_used}
 
 
 def _template_narrative(predictions, referral, triage) -> str:
@@ -528,10 +553,14 @@ def _compile_graph():
 screening_graph = _compile_graph()
 
 
-async def run_screening(image, scan_id: str = "", threshold: float | None = None) -> dict:
+async def run_screening(
+    image,
+    scan_id: str = "",
+    threshold: float | None = None,
+    voice_transcript: str = "",
+) -> dict:
     """Execute the full LangGraph screening pipeline.
 
-    This is the main entry point — call this from the API or agent.
     Returns the final report dict.
     """
     if screening_graph is None:
@@ -545,6 +574,7 @@ async def run_screening(image, scan_id: str = "", threshold: float | None = None
         "scan_id": sid,
         "image": image,
         "threshold": threshold,
+        "voice_transcript": voice_transcript,
         "steps_completed": [],
         "errors": [],
         "llm_used": False,

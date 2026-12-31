@@ -219,13 +219,36 @@ def init_voice_pipeline(settings: Optional[Any] = None) -> None:
 
 
 def create_pipeline(session: VoiceScreeningSession) -> VoicePipeline:
-    """Create a new VoicePipeline for a WebSocket session."""
+    """Create a VoicePipeline with per-session buffers sharing loaded engines."""
     if _global_vad is None:
         init_voice_pipeline()
 
+    session_vad = VADEngine(sensitivity=getattr(_global_vad, "sensitivity", 0.6))
+    session_vad._model = getattr(_global_vad, "_model", None)
+    shared_lock = getattr(_global_vad, "_model_lock", None)
+    if shared_lock is not None:
+        session_vad._model_lock = shared_lock
+
+    session_asr = ASREngine(
+        model_size=getattr(_global_asr, "_model_size", "tiny"),
+        model_path=getattr(_global_asr, "_model_path", None),
+        device=getattr(_global_asr, "_device", "cpu"),
+        compute_type=getattr(_global_asr, "_compute_type", "int8"),
+        language=getattr(_global_asr, "_language", "en"),
+        locale=normalize_locale(session.language),
+    )
+    session_asr._model = getattr(_global_asr, "_model", None)
+
+    session_tts = TTSEngine(
+        model_path=getattr(_global_tts, "_model_path", "models/voice/piper-en-ug.onnx"),
+        config_path=getattr(_global_tts, "_config_path", None),
+        sample_rate=getattr(_global_tts, "_sample_rate", 22050),
+    )
+    session_tts._voice = getattr(_global_tts, "_voice", None)
+
     return VoicePipeline(
-        vad=_global_vad,  # type: ignore
-        asr=_global_asr,  # type: ignore
-        tts=_global_tts,  # type: ignore
+        vad=session_vad,
+        asr=session_asr,
+        tts=session_tts,
         session=session,
     )

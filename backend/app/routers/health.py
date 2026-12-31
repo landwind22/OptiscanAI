@@ -1,5 +1,6 @@
 """Health, monitoring, and metadata router."""
 
+import asyncio
 from dataclasses import asdict
 
 import torch
@@ -14,8 +15,19 @@ from src.monitoring.health import HealthMonitor
 
 router = APIRouter(tags=["health"])
 
+
+def get_sla_target_p99_ms() -> float:
+    """Resolve p99 SLA threshold from config override or active compute device."""
+    if settings.sla_max_latency_p99_ms is not None:
+        return float(settings.sla_max_latency_p99_ms)
+    return 100.0 if torch.cuda.is_available() else 500.0
+
+
 # Global health monitor
-health_monitor = HealthMonitor(max_latency_p99_ms=100.0, max_error_rate=0.05)
+health_monitor = HealthMonitor(
+    max_latency_p99_ms=get_sla_target_p99_ms(),
+    max_error_rate=0.05,
+)
 
 
 @router.get("/health")
@@ -60,14 +72,31 @@ async def readiness():
                 content={"status": "degraded", "model_loaded": True, "database_ready": False},
             )
 
-    return {"status": "ready", "model_loaded": True, "database_ready": db_ready}
+    from backend.app.core.sunbird_client import account_summary
+    from src.agents import llm as agent_llm
+
+    runtime = await asyncio.to_thread(agent_llm.get_runtime_status)
+    return {
+        "status": "ready",
+        "model_loaded": True,
+        "database_ready": db_ready,
+        "local_llm_enabled": settings.local_llm.enabled,
+        "offline_rag_enabled": settings.offline_rag.enabled,
+        "sunbird_accounts": account_summary(),
+        "circuit_breakers": {
+            k: v.get("state", "closed") for k, v in runtime["circuit_breakers"].items()
+        },
+    }
 
 
 @router.get("/health/model")
 async def model_health():
     """Detailed model health metrics: latency, throughput, SLA."""
+    health_monitor.max_latency = get_sla_target_p99_ms()
     report = health_monitor.report()
-    return asdict(report)
+    payload = asdict(report)
+    payload["sla_target_p99_ms"] = health_monitor.max_latency
+    return payload
 
 
 @router.get("/health/gate")

@@ -68,7 +68,7 @@ def with_disclosure(text: str) -> str:
     text = (text or "").strip()
     if not text:
         return DISCLOSURE
-    if "ai-assisted" in text.lower() or "specialist confirmation" in text.lower():
+    if "ai-assisted" in text.lower() and "specialist confirmation" in text.lower():
         return text
     if text[-1] not in ".!?":
         text += "."

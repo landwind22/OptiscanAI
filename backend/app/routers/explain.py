@@ -1,5 +1,6 @@
 """Explainability endpoints — GradCAM, SHAP, LIME, Integrated Gradients."""
 
+import asyncio
 import base64
 import io
 import logging
@@ -10,9 +11,11 @@ import torch
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from PIL import Image
 
+from backend.app.core.auth import get_current_user
 from backend.app.core.config import settings
 from backend.app.core.feature_gate import require_tier
 from backend.app.core.model_service import DISEASE_NAMES, model_service
+from backend.app.core.uploads import read_upload_bounded, validate_and_open_image
 
 # Clinician-or-above gate for advanced XAI methods.
 _clinician = require_tier("clinician", feature="advanced_explainability")
@@ -67,19 +70,8 @@ def _pil_to_base64(img: Image.Image, fmt: str = "PNG") -> str:
 
 
 async def _read_upload(file: UploadFile) -> Image.Image:
-    """Read and validate uploaded image."""
-    if not file.content_type or not file.content_type.startswith("image/"):
-        raise HTTPException(400, "File must be an image (JPEG/PNG)")
-    contents = await file.read()
-    if len(contents) > settings.max_upload_size:
-        raise HTTPException(
-            413, f"File too large (max {settings.max_upload_size // 1024 // 1024}MB)"
-        )
-    try:
-        return Image.open(io.BytesIO(contents))
-    except (OSError, SyntaxError) as e:
-        logger.warning("Invalid image in explainability upload: %s", e)
-        raise HTTPException(400, "Invalid image file")
+    contents = await read_upload_bounded(file, settings.max_upload_size)
+    return validate_and_open_image(contents)
 
 
 @router.post("/gradcam")
@@ -90,6 +82,7 @@ async def explain_gradcam(
     ),
     method: str = Query("GradCAM", description="CAM variant: GradCAM, GradCAMPlusPlus, ScoreCAM"),
     top_k: int = Query(3, ge=1, le=10, description="Number of top classes to explain"),
+    _user=Depends(get_current_user),
 ):
     """Generate GradCAM heatmap overlay for uploaded image.
 
@@ -103,7 +96,9 @@ async def explain_gradcam(
     # If specific class requested, generate single heatmap image
     if target_class is not None:
         try:
-            heatmap_pil = explainer.generate_gradcam(tensor, target_class=target_class)
+            heatmap_pil = await asyncio.to_thread(
+                explainer.generate_gradcam, tensor, target_class=target_class
+            )
             elapsed = (time.perf_counter() - t0) * 1000
             disease_code = (
                 model_service.disease_codes[target_class]
@@ -124,42 +119,44 @@ async def explain_gradcam(
             raise HTTPException(500, "Explainability computation failed.")
 
     # Multi-class: get CAM data for top-K predictions
-    with torch.no_grad():
-        output = model_service.model(tensor)
-        if isinstance(output, tuple):
-            output = output[0]
-        probs = torch.sigmoid(output).cpu().numpy()[0]
+    def _run_gradcam_batch():
+        with torch.no_grad():
+            output = model_service.model(tensor)
+            if isinstance(output, tuple):
+                output = output[0]
+            probs = torch.sigmoid(output).cpu().numpy()[0]
 
-    top_indices = probs.argsort()[-top_k:][::-1].tolist()
+        top_indices = probs.argsort()[-top_k:][::-1].tolist()
+        out = []
+        for idx in top_indices:
+            try:
+                heatmap_pil = explainer.generate_gradcam(tensor, target_class=idx)
+                code = model_service.disease_codes[idx]
+                out.append(
+                    {
+                        "class_index": idx,
+                        "disease": code,
+                        "disease_name": DISEASE_NAMES.get(code, code),
+                        "probability": round(float(probs[idx]), 4),
+                        "heatmap": _pil_to_base64(heatmap_pil),
+                    }
+                )
+            except Exception as e:
+                logger.warning(f"GradCAM failed for class {idx}: {e}")
+                code = model_service.disease_codes[idx]
+                out.append(
+                    {
+                        "class_index": idx,
+                        "disease": code,
+                        "disease_name": DISEASE_NAMES.get(code, code),
+                        "probability": round(float(probs[idx]), 4),
+                        "heatmap": None,
+                        "error": str(e),
+                    }
+                )
+        return out
 
-    heatmaps = []
-    for idx in top_indices:
-        try:
-            heatmap_pil = explainer.generate_gradcam(tensor, target_class=idx)
-            code = model_service.disease_codes[idx]
-            heatmaps.append(
-                {
-                    "class_index": idx,
-                    "disease": code,
-                    "disease_name": DISEASE_NAMES.get(code, code),
-                    "probability": round(float(probs[idx]), 4),
-                    "heatmap": _pil_to_base64(heatmap_pil),
-                }
-            )
-        except Exception as e:
-            logger.warning(f"GradCAM failed for class {idx}: {e}")
-            code = model_service.disease_codes[idx]
-            heatmaps.append(
-                {
-                    "class_index": idx,
-                    "disease": code,
-                    "disease_name": DISEASE_NAMES.get(code, code),
-                    "probability": round(float(probs[idx]), 4),
-                    "heatmap": None,
-                    "error": str(e),
-                }
-            )
-
+    heatmaps = await asyncio.to_thread(_run_gradcam_batch)
     elapsed = (time.perf_counter() - t0) * 1000
     return {
         "method": method,
@@ -195,8 +192,12 @@ async def explain_lime(
 
     top_indices = [int(i) for i in probs.argsort()[-top_k:][::-1]]
 
-    result = explainer.explain_lime(
-        tensor, target_classes=top_indices, num_samples=num_samples, num_features=num_features
+    result = await asyncio.to_thread(
+        explainer.explain_lime,
+        tensor,
+        target_classes=top_indices,
+        num_samples=num_samples,
+        num_features=num_features,
     )
     elapsed = (time.perf_counter() - t0) * 1000
 
@@ -248,7 +249,7 @@ async def explain_shap(
 
     top_indices = probs.argsort()[-top_k:][::-1].tolist()
 
-    result = explainer.explain_shap(tensor, target_classes=top_indices)
+    result = await asyncio.to_thread(explainer.explain_shap, tensor, target_classes=top_indices)
     elapsed = (time.perf_counter() - t0) * 1000
 
     # Simplify — don't send raw shap arrays
@@ -291,8 +292,11 @@ async def explain_integrated_gradients(
 
     top_indices = probs.argsort()[-top_k:][::-1].tolist()
 
-    result = explainer.explain_integrated_gradients(
-        tensor, target_classes=top_indices, n_steps=n_steps
+    result = await asyncio.to_thread(
+        explainer.explain_integrated_gradients,
+        tensor,
+        target_classes=top_indices,
+        n_steps=n_steps,
     )
     elapsed = (time.perf_counter() - t0) * 1000
 
@@ -325,7 +329,12 @@ async def explain_eli5(
 
     top_indices = probs.argsort()[-top_k:][::-1].tolist()
 
-    result = explainer.explain_eli5(tensor, target_classes=top_indices, top_features=top_features)
+    result = await asyncio.to_thread(
+        explainer.explain_eli5,
+        tensor,
+        target_classes=top_indices,
+        top_features=top_features,
+    )
     elapsed = (time.perf_counter() - t0) * 1000
 
     return {
@@ -350,7 +359,7 @@ async def explain_comprehensive(
     tensor = _image_to_tensor(image)
 
     t0 = time.perf_counter()
-    result = explainer.get_lightweight_explanation(tensor, top_k=top_k)
+    result = await asyncio.to_thread(explainer.get_lightweight_explanation, tensor, top_k=top_k)
     elapsed = (time.perf_counter() - t0) * 1000
 
     # Generate base64 heatmaps for the top predictions

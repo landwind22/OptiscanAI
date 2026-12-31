@@ -17,6 +17,7 @@ import logging
 import os
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -31,6 +32,11 @@ _faiss = None
 _np = None
 _onnxruntime = None
 _sentence_transformers = None
+
+try:
+    import httpx as _httpx
+except ImportError:
+    _httpx = None
 
 try:
     import numpy as np
@@ -138,13 +144,14 @@ class OfflineRAGPipeline:
         similarity_threshold: float = 0.45,
         cache_size: int = 256,
     ) -> None:
-        self._index_dir = Path(
-            index_dir
-            or os.getenv(
-                "OFFLINE_RAG_INDEX_DIR",
-                "data/offline_rag/index",
-            )
-        )
+        if index_dir:
+            self._index_dir = Path(index_dir)
+        elif os.getenv("OFFLINE_RAG_INDEX_DIR"):
+            self._index_dir = Path(os.environ["OFFLINE_RAG_INDEX_DIR"])
+        else:
+            from backend.app.core.config import settings
+
+            self._index_dir = Path(settings.offline_rag.index_dir)
         self._embedder_path = embedder_path or os.getenv(
             "OFFLINE_RAG_EMBEDDER",
             "models/embedder/bge-m3-quantized.onnx",
@@ -155,9 +162,12 @@ class OfflineRAGPipeline:
 
         # State
         self._index: Any = None  # faiss.Index
+        self._embeddings: Any = None  # normalized float32 matrix when using numpy fallback
         self._passages: List[Dict[str, Any]] = []
-        self._embedder: Any = None  # onnxruntime session or SentenceTransformer
+        self._embedder: Any = None  # "llama_server" | onnxruntime session | SentenceTransformer
         self._embedder_type: str = "none"
+        self._embed_url: str = ""
+        self._embed_model: str = ""
         self._embed_dim: int = 0
         self._bundle_version: str = "unknown"
         self._loaded: bool = False
@@ -168,15 +178,14 @@ class OfflineRAGPipeline:
         self._embed_latencies: List[float] = []
         self._metrics_lock = threading.Lock()
 
-        # Simple LRU cache (query_hash -> results)
-        self._cache: Dict[str, List[SearchResult]] = {}
-        self._cache_order: List[str] = []
+        self._cache: OrderedDict[str, List[SearchResult]] = OrderedDict()
 
         self._load()
 
     def _shutdown(self) -> None:
         """Release resources."""
         self._index = None
+        self._embeddings = None
         self._passages = []
         self._embedder = None
         self._loaded = False
@@ -185,12 +194,13 @@ class OfflineRAGPipeline:
     # -- Loading ------------------------------------------------------------
 
     def _load(self) -> None:
-        """Load FAISS index, passages, and embedder from the bundle directory."""
+        """Load FAISS or NumPy cosine index, passages, and embedder from bundle dir."""
         if _np is None:
             logger.warning("numpy is required for offline RAG -- pipeline disabled")
             return
 
         index_path = self._index_dir / "index.faiss"
+        npy_path = self._index_dir / "embeddings.npy"
         passages_path = self._index_dir / "passages.json"
         meta_path = self._index_dir / "bundle_meta.json"
 
@@ -220,7 +230,7 @@ class OfflineRAGPipeline:
             logger.info("No passages file at %s -- pipeline inactive", passages_path)
             return
 
-        # Load FAISS index
+        # Load FAISS index, or fall back to normalized NumPy matrix cosine search
         if _faiss is not None and index_path.exists():
             try:
                 self._index = _faiss.read_index(str(index_path))
@@ -233,14 +243,31 @@ class OfflineRAGPipeline:
             except Exception as exc:
                 logger.error("Failed to load FAISS index: %s", exc)
                 return
+        elif npy_path.exists():
+            try:
+                mat = _np.load(str(npy_path)).astype(_np.float32)
+                if mat.ndim != 2 or mat.shape[0] == 0:
+                    raise ValueError(f"Invalid embeddings matrix shape: {mat.shape}")
+                norms = _np.linalg.norm(mat, axis=1, keepdims=True)
+                norms = _np.where(norms > 0, norms, 1.0)
+                self._embeddings = mat / norms
+                self._embed_dim = int(self._embeddings.shape[1])
+                logger.info(
+                    "NumPy cosine index loaded: %d vectors, dim=%d",
+                    self._embeddings.shape[0],
+                    self._embed_dim,
+                )
+            except Exception as exc:
+                logger.error("Failed to load NumPy embeddings index: %s", exc)
+                return
         else:
-            logger.info("FAISS index not available at %s", index_path)
+            logger.info("No vector index available at %s or %s", index_path, npy_path)
             return
 
-        # Load embedder (prefer ONNX, fallback to sentence-transformers)
         self._load_embedder()
 
-        self._loaded = bool(self._index and self._embedder and self._passages)
+        has_index = self._index is not None or self._embeddings is not None
+        self._loaded = bool(has_index and self._embedder and self._passages)
         if self._loaded:
             logger.info(
                 "Offline RAG pipeline ready (version=%s, embedder=%s, passages=%d)",
@@ -250,8 +277,38 @@ class OfflineRAGPipeline:
             )
 
     def _load_embedder(self) -> None:
-        """Load the best available embedder."""
-        # Try ONNX first
+        """Load the best available embedder (llama.cpp GGUF → ONNX → sentence-transformers)."""
+        try:
+            from backend.app.core.config import settings
+
+            llm_cfg = settings.local_llm
+        except Exception:
+            llm_cfg = None
+
+        if (
+            _httpx is not None
+            and llm_cfg is not None
+            and llm_cfg.enabled
+            and llm_cfg.embedding_url.strip()
+        ):
+            embed_url = llm_cfg.embedding_url.rstrip("/")
+            health_base = embed_url[:-3] if embed_url.endswith("/v1") else embed_url
+            try:
+                resp = _httpx.get(f"{health_base}/health", timeout=2.0)
+                if resp.status_code == 200:
+                    self._embed_url = embed_url
+                    self._embed_model = llm_cfg.embedding_model
+                    self._embedder = "llama_server"
+                    self._embedder_type = "llama_server"
+                    logger.info(
+                        "llama.cpp GGUF embedder ready (%s at %s)",
+                        self._embed_model,
+                        self._embed_url,
+                    )
+                    return
+            except Exception as exc:
+                logger.debug("llama.cpp embedder unreachable at %s: %s", health_base, exc)
+
         if _onnxruntime is not None and Path(self._embedder_path).exists():
             try:
                 sess_opts = _onnxruntime.SessionOptions()
@@ -270,7 +327,6 @@ class OfflineRAGPipeline:
             except Exception as exc:
                 logger.warning("ONNX embedder load failed: %s", exc)
 
-        # Fallback to sentence-transformers
         if _sentence_transformers is not None:
             try:
                 model_name = os.getenv(
@@ -289,17 +345,15 @@ class OfflineRAGPipeline:
     # -- Embedding ----------------------------------------------------------
 
     def embed_query(self, query: str) -> Optional["_np.ndarray"]:
-        """Embed a query string into a dense vector.
-
-        Returns:
-            Normalised numpy array of shape ``(embed_dim,)`` or ``None`` on failure.
-        """
+        """Embed a query string into a normalized dense vector."""
         if _np is None or self._embedder is None:
             return None
 
         t0 = time.monotonic()
         try:
-            if self._embedder_type == "onnx":
+            if self._embedder_type == "llama_server":
+                vec = self._embed_llama_server(query)
+            elif self._embedder_type == "onnx":
                 vec = self._embed_onnx(query)
             elif self._embedder_type == "sentence-transformers":
                 vec = self._embedder.encode(
@@ -318,6 +372,36 @@ class OfflineRAGPipeline:
             with self._metrics_lock:
                 self._metrics.errors += 1
             return None
+
+    def _embed_llama_server(self, text: str) -> "_np.ndarray":
+        """Embed text via llama.cpp OpenAI-compatible /v1/embeddings endpoint."""
+        if _httpx is None:
+            raise RuntimeError("httpx not available for llama_server embedder")
+        headers: Dict[str, str] = {}
+        try:
+            from backend.app.core.config import settings
+
+            raw = settings.local_llm.api_key
+            key = (raw.get_secret_value() if hasattr(raw, "get_secret_value") else str(raw)).strip()
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
+        except Exception:
+            pass
+        resp = _httpx.post(
+            f"{self._embed_url}/embeddings",
+            headers=headers,
+            json={"model": self._embed_model, "input": text[:2048]},
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        data = resp.json().get("data") or []
+        if not data or "embedding" not in data[0]:
+            raise ValueError("Missing embedding vector in llama.cpp response")
+        vec = _np.asarray(data[0]["embedding"], dtype=_np.float32)
+        norm = float(_np.linalg.norm(vec))
+        if norm > 0:
+            vec = vec / norm
+        return vec
 
     def _embed_onnx(self, text: str) -> "_np.ndarray":
         """Run the ONNX embedder session for a single query.
@@ -388,11 +472,12 @@ class OfflineRAGPipeline:
         if not query:
             return []
 
-        # Cache check (thread-safe)
+        # Cache check (thread-safe LRU)
         cache_key = self._cache_key(query, top_k, threshold)
         with self._metrics_lock:
             cached = self._cache.get(cache_key)
             if cached is not None:
+                self._cache.move_to_end(cache_key)
                 self._metrics.cache_hits += 1
                 return list(cached)  # return copy to prevent mutation
             self._metrics.cache_misses += 1
@@ -405,42 +490,72 @@ class OfflineRAGPipeline:
 
         try:
             query_vec = vec.reshape(1, -1).astype(_np.float32)
-            distances, indices = self._index.search(query_vec, min(top_k * 2, self._index.ntotal))
-
             results: List[SearchResult] = []
-            for dist, idx in zip(distances[0], indices[0]):
-                if idx < 0 or idx >= len(self._passages):
-                    continue
-                score = float(dist)
-                # For inner-product / cosine index, higher is better.
-                # For L2 index, lower is better -- convert.
-                if _faiss is not None and hasattr(self._index, "metric_type"):
-                    if self._index.metric_type == _faiss.METRIC_L2:
-                        score = 1.0 / (1.0 + score)
-                if score < threshold:
-                    continue
-                passage = self._passages[idx]
-                results.append(
-                    SearchResult(
-                        passage_id=passage.get("id", str(idx)),
-                        text=passage.get("text", ""),
-                        score=round(score, 4),
-                        metadata=passage.get("metadata", {}),
-                    )
+            if self._index is not None:
+                distances, indices = self._index.search(
+                    query_vec, min(top_k * 2, self._index.ntotal)
                 )
-                if len(results) >= top_k:
-                    break
+                for dist, idx in zip(distances[0], indices[0]):
+                    if idx < 0 or idx >= len(self._passages):
+                        continue
+                    score = float(dist)
+                    if _faiss is not None and hasattr(self._index, "metric_type"):
+                        if self._index.metric_type == _faiss.METRIC_L2:
+                            score = 1.0 / (1.0 + score)
+                    if score < threshold:
+                        continue
+                    passage = self._passages[idx]
+                    results.append(
+                        SearchResult(
+                            passage_id=passage.get("id", str(idx)),
+                            text=passage.get("text", ""),
+                            score=round(score, 4),
+                            metadata=passage.get("metadata", {}),
+                        )
+                    )
+                    if len(results) >= top_k:
+                        break
+            elif self._embeddings is not None:
+                q_norm = float(_np.linalg.norm(query_vec))
+                q_unit = query_vec[0] / q_norm if q_norm > 0 else query_vec[0]
+                scores = self._embeddings @ q_unit
+                order = _np.argsort(scores)[::-1][: min(top_k * 2, len(scores))]
+                for idx_val in order:
+                    idx = int(idx_val)
+                    if idx < 0 or idx >= len(self._passages):
+                        continue
+                    score = float(scores[idx])
+                    if score < threshold:
+                        continue
+                    passage = self._passages[idx]
+                    results.append(
+                        SearchResult(
+                            passage_id=passage.get("id", str(idx)),
+                            text=passage.get("text", ""),
+                            score=round(score, 4),
+                            metadata=passage.get("metadata", {}),
+                        )
+                    )
+                    if len(results) >= top_k:
+                        break
 
             results.sort(key=lambda r: r.score, reverse=True)
 
         except Exception as exc:
-            logger.error("FAISS search failed: %s", exc, exc_info=True)
+            logger.error("Offline vector search failed: %s", exc, exc_info=True)
             with self._metrics_lock:
                 self._metrics.errors += 1
             return []
 
         latency_ms = (time.monotonic() - t0) * 1000
         self._record_search_latency(latency_ms)
+        try:
+            from backend.app.routers.monitoring import metrics_collector
+
+            metrics_collector.increment("offline_queries_total", 1.0)
+            metrics_collector.observe("offline_search_latency_ms", latency_ms)
+        except Exception:
+            pass
 
         # Store in cache
         self._cache_put(cache_key, results)
@@ -507,7 +622,16 @@ class OfflineRAGPipeline:
             "embedder_type": self._embedder_type,
             "embed_dim": self._embed_dim,
             "num_passages": len(self._passages),
-            "index_vectors": self._index.ntotal if self._index else 0,
+            "index_vectors": (
+                self._index.ntotal
+                if self._index is not None
+                else int(self._embeddings.shape[0]) if self._embeddings is not None else 0
+            ),
+            "index_backend": (
+                "faiss"
+                if self._index is not None
+                else "numpy_cosine" if self._embeddings is not None else "none"
+            ),
             "top_k": self._top_k,
             "similarity_threshold": self._similarity_threshold,
             "cache_size": len(self._cache),
@@ -534,18 +658,18 @@ class OfflineRAGPipeline:
 
     def _cache_key(self, query: str, top_k: int, threshold: float) -> str:
         raw = f"{query}|{top_k}|{threshold}"
-        return hashlib.md5(raw.encode()).hexdigest()
+        return hashlib.md5(raw.encode(), usedforsecurity=False).hexdigest()
 
     def _cache_put(self, key: str, value: List[SearchResult]) -> None:
-        """Thread-safe cache insertion with LRU eviction."""
+        """Thread-safe cache insertion with true LRU eviction."""
         with self._metrics_lock:
             if key in self._cache:
+                self._cache.move_to_end(key)
+                self._cache[key] = value
                 return
             if len(self._cache) >= self._cache_size:
-                evict = self._cache_order.pop(0)
-                self._cache.pop(evict, None)
+                self._cache.popitem(last=False)
             self._cache[key] = value
-            self._cache_order.append(key)
 
     def _record_search_latency(self, ms: float) -> None:
         with self._metrics_lock:

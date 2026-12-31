@@ -6,6 +6,7 @@ import { apiMe } from "@/lib/auth-api";
 import { useAuthStore } from "@/stores/auth-store";
 import { PaywallModal } from "@/components/billing/paywall-modal";
 import { UpsellSheet } from "@/components/billing/upsell-sheet";
+import { ToastProvider } from "@/components/ui/toast-provider";
 
 function AuthHydrator() {
   const pathname = usePathname();
@@ -54,10 +55,12 @@ export function Providers({ children }: { children: ReactNode }) {
   );
   return (
     <QueryClientProvider client={client}>
-      <AuthHydrator />
-      {children}
-      <PaywallModal />
-      <UpsellSheet />
+      <ToastProvider>
+        <AuthHydrator />
+        {children}
+        <PaywallModal />
+        <UpsellSheet />
+      </ToastProvider>
     </QueryClientProvider>
   );
 }

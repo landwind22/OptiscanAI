@@ -113,10 +113,12 @@ class TestMobileExportReadiness:
         model = MobileStudentV1(num_classes=28, pretrained=False)
         model.eval()
         x = torch.randn(1, 3, 224, 224)
-        traced = torch.jit.trace(model, x)
         with torch.no_grad():
             out_orig = model(x)
-            out_traced = traced(x)
+            if hasattr(torch.jit, "trace"):
+                out_traced = torch.jit.trace(model, x)(x)
+            else:
+                out_traced = torch.export.export(model, (x,)).module()(x)
         assert torch.allclose(out_orig, out_traced, atol=1e-5)
 
     def test_no_dynamic_control_flow(self):
@@ -124,6 +126,8 @@ class TestMobileExportReadiness:
         model = MobileStudentV1(num_classes=28, pretrained=False)
         model.eval()
         x = torch.randn(1, 3, 224, 224)
-        # If tracing succeeds, there's no dynamic control flow
-        traced = torch.jit.trace(model, x)
-        assert traced is not None
+        if hasattr(torch.jit, "trace"):
+            exported = torch.jit.trace(model, x)
+        else:
+            exported = torch.export.export(model, (x,))
+        assert exported is not None

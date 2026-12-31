@@ -25,12 +25,22 @@ interface VoiceEvent {
   timestamp?: number;
 }
 
-// ── Build the WS URL from the current page origin ──
 function buildWsUrl(): string {
-  const apiBase = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8080";
-  const url = new URL(apiBase);
-  const protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${url.host}/v1/voice/stream`;
+  const wsEnv = process.env.NEXT_PUBLIC_WS_URL?.trim();
+  if (wsEnv) {
+    return `${wsEnv.replace(/\/$/, "")}/v1/voice/stream`;
+  }
+  const apiBase = process.env.NEXT_PUBLIC_API_URL?.trim();
+  if (apiBase) {
+    const url = new URL(apiBase);
+    const protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    return `${protocol}//${url.host}/v1/voice/stream`;
+  }
+  if (typeof window !== "undefined") {
+    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    return `${protocol}//${window.location.host}/v1/voice/stream`;
+  }
+  return "ws://localhost:8088/v1/voice/stream";
 }
 
 export interface UseVoiceWebSocketReturn {

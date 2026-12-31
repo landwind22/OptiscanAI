@@ -41,7 +41,9 @@ class ReferralPriority(str, Enum):
 
     ROUTINE = "ROUTINE"
     FOLLOW_UP = "FOLLOW_UP"
+    URGENT = "URGENT"
     URGENT_SPECIALIST = "URGENT_SPECIALIST"
+    EMERGENCY = "EMERGENCY"
 
 
 class FindingDetail(BaseModel):
@@ -116,18 +118,20 @@ class ClinicalGuardrailEngine:
         # Check for common diseases that might be hallucinated
         hallucinations = []
         common_diseases = {
-            "glaucoma": "GLC",
-            "diabetic retinopathy": "DR",
-            "macular degeneration": "ARMD",
-            "cataract": "CAT",
-            "retinal vein occlusion": "RVO",
-            "hypertensive retinopathy": "HTR",
+            "glaucoma": ("ODC", "GLC"),
+            "diabetic retinopathy": ("DR",),
+            "macular degeneration": ("ARMD",),
+            "cataract": ("CL", "CAT"),
+            "retinal vein occlusion": ("CRVO", "BRVO", "RVO"),
+            "hypertensive retinopathy": ("HR", "HTR"),
         }
 
-        for disease_name, code in common_diseases.items():
-            if disease_name in narrative_text.lower() or code.lower() in narrative_text.lower():
+        for disease_name, codes in common_diseases.items():
+            name_hit = re.search(rf"\b{re.escape(disease_name)}\b", narrative_text, re.IGNORECASE)
+            code_hit = any(re.search(rf"\b{re.escape(code)}\b", narrative_text) for code in codes)
+            if name_hit or code_hit:
                 if (
-                    code.upper() not in detected_normalized
+                    all(code.upper() not in detected_normalized for code in codes)
                     and disease_name not in detected_normalized
                 ):
                     hallucinations.append(disease_name)
@@ -190,16 +194,20 @@ class GuidedClinicalNarrator:
                 "Fundus screening reveals no significant pathological abnormalities. "
                 "Retinal vasculature and optic disc morphology appear within normal limits."
             )
-            recommendation = "Routine periodic ocular screening recommended as per primary care guidelines."
-        else:
-            findings_text = ", ".join(
-                f"{f.name} ({f.confidence:.1%})" for f in findings[:5]
+            recommendation = (
+                "Routine periodic ocular screening recommended as per primary care guidelines."
             )
+        else:
+            findings_text = ", ".join(f"{f.name} ({f.confidence:.1%})" for f in findings[:5])
             summary = (
                 f"Multi-label examination identified {len(findings)} noteworthy finding(s): {findings_text}. "
                 "Vascular and optic nerve patterns exhibit characteristic pathological signs."
             )
-            if priority_enum == ReferralPriority.URGENT_SPECIALIST:
+            if priority_enum in (
+                ReferralPriority.EMERGENCY,
+                ReferralPriority.URGENT,
+                ReferralPriority.URGENT_SPECIALIST,
+            ):
                 recommendation = (
                     "Prompt referral to an ophthalmic clinical officer or vitreoretinal specialist for "
                     "confirmatory dilated fundus examination and OCT staging."

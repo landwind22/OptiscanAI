@@ -57,6 +57,9 @@ class ServerOptimizationStatus(BaseModel):
     speculative_decoding_enabled: bool = False
     vllm_enabled: bool = False
     vllm_batch_size: int = 0
+    local_llm_enabled: bool = False
+    local_llm_model: str = ""
+    local_llm_embedding_model: str = ""
     quantized_model_loaded: str = ""
     quantized_embedder_loaded: str = ""
     memory_usage_mb: float = 0.0
@@ -90,14 +93,42 @@ FORMAT_PATTERNS = {
 }
 
 
+def _infer_bits(fmt_name: str) -> Optional[int]:
+    if "q4" in fmt_name or "4bit" in fmt_name:
+        return 4
+    if "q5" in fmt_name:
+        return 5
+    if "q8" in fmt_name or "int8" in fmt_name:
+        return 8
+    if "fp16" in fmt_name:
+        return 16
+    return None
+
+
+def _infer_gguf_format(filename: str) -> str:
+    lower = filename.lower()
+    if "q4_k_m" in lower:
+        return "gguf_q4_k_m"
+    if "q5_k_m" in lower:
+        return "gguf_q5_k_m"
+    if "q8_0" in lower:
+        return "gguf_q8_0"
+    return "gguf"
+
+
 def _discover_quantized_models() -> list[QuantizedModelInfo]:
-    """Scan known directories for quantized model artifacts."""
+    """Scan configured directories and local GGUF model paths for artifacts."""
     models: list[QuantizedModelInfo] = []
     seen_paths: set[str] = set()
     project_root = Path(__file__).resolve().parent.parent.parent.parent
 
-    for rel_dir in QUANTIZED_DIRS:
-        search_dir = project_root / rel_dir
+    search_dirs = list(QUANTIZED_DIRS)
+    configured_dir = getattr(getattr(settings, "quantization", None), "models_dir", "")
+    if configured_dir and configured_dir not in search_dirs:
+        search_dirs.insert(0, configured_dir)
+
+    for rel_dir in search_dirs:
+        search_dir = Path(rel_dir) if Path(rel_dir).is_absolute() else project_root / rel_dir
         if not search_dir.exists():
             continue
 
@@ -112,31 +143,54 @@ def _discover_quantized_models() -> list[QuantizedModelInfo]:
                     seen_paths.add(abs_path)
 
                     size_mb = fpath.stat().st_size / (1024 * 1024)
-                    rel_path = str(fpath.relative_to(project_root))
-
-                    bits = None
-                    if "q4" in fmt_name or "4bit" in fmt_name:
-                        bits = 4
-                    elif "q5" in fmt_name:
-                        bits = 5
-                    elif "q8" in fmt_name or "int8" in fmt_name:
-                        bits = 8
-                    elif "fp16" in fmt_name:
-                        bits = 16
-
-                    desc = _format_description(fmt_name)
+                    try:
+                        display_path = str(fpath.resolve().relative_to(project_root))
+                    except ValueError:
+                        display_path = abs_path
 
                     models.append(
                         QuantizedModelInfo(
                             format=fmt_name,
                             filename=fpath.name,
                             size_mb=round(size_mb, 2),
-                            path=rel_path,
+                            path=display_path,
                             available=True,
-                            quantization_bits=bits,
-                            description=desc,
+                            quantization_bits=_infer_bits(fmt_name),
+                            description=_format_description(fmt_name),
                         )
                     )
+
+    local_cfg = getattr(settings, "local_llm", None)
+    if local_cfg is not None:
+        for raw_path, role in (
+            (local_cfg.model_path, "local chat LLM"),
+            (local_cfg.embedding_model_path, "local embedding model"),
+        ):
+            if not raw_path:
+                continue
+            fpath = Path(raw_path).expanduser()
+            if not fpath.is_file():
+                continue
+            abs_path = str(fpath.resolve())
+            if abs_path in seen_paths:
+                continue
+            seen_paths.add(abs_path)
+            fmt_name = _infer_gguf_format(fpath.name)
+            try:
+                display_path = str(fpath.resolve().relative_to(project_root))
+            except ValueError:
+                display_path = abs_path
+            models.append(
+                QuantizedModelInfo(
+                    format=fmt_name,
+                    filename=fpath.name,
+                    size_mb=round(fpath.stat().st_size / (1024 * 1024), 2),
+                    path=display_path,
+                    available=True,
+                    quantization_bits=_infer_bits(fmt_name),
+                    description=f"{_format_description(fmt_name)} ({role})",
+                )
+            )
 
     return sorted(models, key=lambda m: m.size_mb)
 
@@ -202,13 +256,18 @@ async def get_optimization_status() -> ServerOptimizationStatus:
     Reports on torch.compile, prefix caching, speculative decoding,
     vLLM integration, and memory usage.
     """
+    import os
+
+    import psutil
     import torch
 
-    memory_mb = 0.0
     if torch.cuda.is_available():
         memory_mb = round(torch.cuda.memory_allocated() / (1024 * 1024), 2)
+    else:
+        memory_mb = round(psutil.Process(os.getpid()).memory_info().rss / (1024 * 1024), 2)
 
     quantization_cfg = getattr(settings, "quantization", None)
+    local_cfg = getattr(settings, "local_llm", None)
 
     return ServerOptimizationStatus(
         torch_compile_enabled=(
@@ -225,8 +284,11 @@ async def get_optimization_status() -> ServerOptimizationStatus:
             if quantization_cfg
             else False
         ),
-        vllm_enabled=settings.ray.enabled,
+        vllm_enabled=bool(getattr(quantization_cfg, "vllm_enabled", False)),
         vllm_batch_size=settings.ray.batch_max_size,
+        local_llm_enabled=bool(getattr(local_cfg, "enabled", False)),
+        local_llm_model=getattr(local_cfg, "model", "") if local_cfg else "",
+        local_llm_embedding_model=getattr(local_cfg, "embedding_model", "") if local_cfg else "",
         quantized_model_loaded=(
             getattr(quantization_cfg, "active_format", "") if quantization_cfg else ""
         ),

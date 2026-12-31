@@ -54,7 +54,26 @@ _ENV_PREFIX = "FUNDUS_GATE__"
 
 
 def _env(key: str, default: str) -> str:
-    return os.environ.get(f"{_ENV_PREFIX}{key}", default)
+    env_key = f"{_ENV_PREFIX}{key}"
+    if env_key in os.environ:
+        return os.environ[env_key]
+    try:
+        from backend.app.core.config import settings
+
+        fg = settings.fundus_gate
+        mapping = {
+            "ENABLED": fg.enabled,
+            "LEARNED_WEIGHT": fg.learned_weight,
+            "MIN_CONFIDENCE": fg.min_confidence,
+            "MODEL_PATH": fg.model_path,
+            "VISUAL_EVIDENCE": fg.visual_evidence,
+            "MC_DROPOUT_SAMPLES": fg.mc_dropout_samples,
+        }
+        if key in mapping:
+            return str(mapping[key])
+    except Exception:
+        pass
+    return default
 
 
 def _env_bool(key: str, default: bool) -> bool:
@@ -119,6 +138,7 @@ class FundusGateV2:
         model_path: str | None = None,
         visual_evidence: bool | None = None,
         mc_dropout_samples: int | None = None,
+        learned_gate: Any | None = None,
     ):
         self.enabled = enabled if enabled is not None else _env_bool("ENABLED", True)
         self.learned_weight = (
@@ -137,11 +157,17 @@ class FundusGateV2:
             else _env_int("MC_DROPOUT_SAMPLES", 5)
         )
 
-        # Attempt to load learned gate — fallback to statistical-only on failure
+        self._gradcam_lock = threading.Lock()
         self._learned_gate = None
         self._learned_available = False
         self._gradcam_target_layer = None
-        self._load_learned_gate()
+        if learned_gate is not None:
+            self._learned_gate = learned_gate
+            self._learned_gate.eval()
+            self._learned_available = True
+            self._gradcam_target_layer = self._find_gradcam_layer()
+        else:
+            self._load_learned_gate()
 
     # ------------------------------------------------------------------
     # Model loading
@@ -201,7 +227,9 @@ class FundusGateV2:
     # Core gate logic
     # ------------------------------------------------------------------
 
-    def gate_image(self, image: Image.Image) -> GateResultV2:
+    def gate_image(
+        self, image: Image.Image, *, visual_evidence: bool | None = None
+    ) -> GateResultV2:
         """Run the full v2 fusion gate pipeline.
 
         Flow:
@@ -214,6 +242,7 @@ class FundusGateV2:
             7. Explainable rejection on failure
         """
         t0 = time.perf_counter()
+        emit_evidence = self._visual_evidence if visual_evidence is None else visual_evidence
 
         # Gate disabled — pass everything
         if not self.enabled:
@@ -269,7 +298,7 @@ class FundusGateV2:
         if not stat_passed:
             reason, action = self._build_statistical_message(stat_confidence, stat_checks)
             evidence = None
-            if self._visual_evidence:
+            if emit_evidence:
                 evidence = self._generate_evidence(image, stat_checks, None)
             return GateResultV2(
                 passed=False,
@@ -293,7 +322,8 @@ class FundusGateV2:
         learned_msg = ""
         if self._learned_available and self._learned_gate is not None:
             try:
-                _, learned_prob, learned_msg = self._learned_gate.check(image)
+                with self._gradcam_lock:
+                    _, learned_prob, learned_msg = self._learned_gate.check(image)
             except Exception as e:
                 logger.warning("Learned gate inference failed: %s", e)
                 learned_prob = None
@@ -338,7 +368,7 @@ class FundusGateV2:
             reason += " (note: learned gate unavailable; statistical-only mode)"
 
         evidence = None
-        if self._visual_evidence:
+        if emit_evidence:
             evidence = self._generate_evidence(image, stat_checks, learned_prob)
 
         layer = "fusion"
@@ -586,6 +616,10 @@ class FundusGateV2:
 
     def _render_gradcam(self, image: Image.Image) -> str:
         """Generate GradCAM activation map from the learned gate."""
+        with self._gradcam_lock:
+            return self._render_gradcam_unlocked(image)
+
+    def _render_gradcam_unlocked(self, image: Image.Image) -> str:
         import matplotlib
 
         matplotlib.use("Agg")
@@ -603,8 +637,8 @@ class FundusGateV2:
             if target_layer is None:
                 raise RuntimeError("No target layer identified for GradCAM")
 
-            cam = GradCAM(model=gate.backbone, target_layers=[target_layer])
-            grayscale_cam = cam(input_tensor=tensor, targets=None)[0]
+            with GradCAM(model=gate.backbone, target_layers=[target_layer]) as cam:
+                grayscale_cam = cam(input_tensor=tensor, targets=None)[0]
 
             rgb_np = np.array(image.convert("RGB").resize((224, 224)), dtype=np.float32) / 255.0
             overlay = show_cam_on_image(rgb_np, grayscale_cam, use_rgb=True)
@@ -650,29 +684,45 @@ class FundusGateV2:
 # ---------------------------------------------------------------------------
 
 _gate_v2: FundusGateV2 | None = None
+_shared_learned_gate: Any | None = None
 _gate_v2_lock = threading.Lock()
 
 
+def set_shared_learned_gate(learned_gate: Any | None) -> None:
+    """Inject or clear a pre-loaded LearnedFundusGate on the singleton."""
+    global _shared_learned_gate, _gate_v2
+    with _gate_v2_lock:
+        _shared_learned_gate = learned_gate
+        if _gate_v2 is not None:
+            _gate_v2._learned_gate = learned_gate
+            _gate_v2._learned_available = learned_gate is not None
+            _gate_v2._gradcam_target_layer = (
+                _gate_v2._find_gradcam_layer() if learned_gate is not None else None
+            )
+
+
 def _get_gate() -> FundusGateV2:
-    """Get or create the module-level FundusGateV2 singleton."""
     global _gate_v2
     if _gate_v2 is None:
         with _gate_v2_lock:
             if _gate_v2 is None:
-                _gate_v2 = FundusGateV2()
+                _gate_v2 = FundusGateV2(learned_gate=_shared_learned_gate)
     return _gate_v2
 
 
-def gate_image(image: Image.Image) -> GateResultV2:
+def gate_image(image: Image.Image, *, visual_evidence: bool | None = None) -> GateResultV2:
     """Run the full v2 fusion gate pipeline on an image.
 
     Drop-in replacement for src.data.fundus_gate.gate_image().
-    Returns GateResultV2 (subclass of GateResult) — all existing
-    attribute access (.passed, .confidence, .reason, .layer, .checks)
-    works unchanged.
     """
-    return _get_gate().gate_image(image)
+    return _get_gate().gate_image(image, visual_evidence=visual_evidence)
 
 
 # gate_predictions is re-exported from fundus_gate.py (imported at top of file)
-__all__ = ["GateResultV2", "FundusGateV2", "gate_image", "gate_predictions"]
+__all__ = [
+    "GateResultV2",
+    "FundusGateV2",
+    "gate_image",
+    "gate_predictions",
+    "set_shared_learned_gate",
+]

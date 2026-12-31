@@ -1,19 +1,49 @@
 @import "tailwindcss";
 
 :root {
-  --background: #f8fafc;
+  --teal-600: #0d9488;
+  --teal-700: #0f766e;
+  --teal-800: #115e59;
+  --green-600: #16a34a;
+  --green-700: #15803d;
+  --green-800: #166534;
+  --amber-500: #d97706;
+  --amber-700: #b45309;
+  --red-600: #dc2626;
+  --red-700: #b91c1c;
+  --sky-600: #0284c7;
+  --sky-700: #0369a1;
+  --slate-50: #f8fafc;
+  --slate-100: #f1f5f9;
+  --slate-200: #e2e8f0;
+  --slate-300: #cbd5e1;
+  --slate-600: #475569;
+  --slate-700: #334155;
+  --slate-900: #0f172a;
+
+  --background: #f4f7f9;
   --foreground: #0f172a;
   --sidebar-bg: #0f172a;
   --sidebar-text: #cbd5e1;
-  --sidebar-active: #38bdf8;
+  --sidebar-active: #2dd4bf;
   --card-bg: #ffffff;
-  --card-border: #e2e8f0;
-  --accent: #0d9488;
+  --card-border: #dce4ec;
+  --card-border-strong: #c5d1dd;
+  --accent: var(--teal-700);
+  --accent-edge: var(--teal-800);
   --accent-light: #ccfbf1;
-  --danger: #ef4444;
-  --warning: #f59e0b;
-  --success: #10b981;
-  --focus-ring: 0 0 0 2px #ffffff, 0 0 0 4px #0d9488;
+  --danger: var(--red-600);
+  --danger-edge: var(--red-700);
+  --warning: var(--amber-500);
+  --warning-edge: var(--amber-700);
+  --success: var(--green-600);
+  --success-edge: var(--green-700);
+  --info: var(--sky-600);
+  --focus-ring: 0 0 0 2px #ffffff, 0 0 0 4px #0f766e;
+
+  --radius-card: 16px;
+  --radius-control: 14px;
+  --spring-snappy: cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 @theme inline {
@@ -197,12 +227,118 @@ input[type="range"]:focus-visible {
   animation: overlay-in 0.2s ease-out;
 }
 
-/* ── Medical-grade card styling ── */
-.card-medical {
+.card-medical,
+.card-tactile {
   background: var(--card-bg);
-  border: 1px solid var(--card-border);
-  border-radius: 12px;
+  border: 2px solid var(--card-border);
+  border-radius: var(--radius-card);
   overflow: hidden;
+  box-shadow: 0 2px 0 var(--card-border);
+}
+
+.btn-tactile {
+  --btn-bg: #ffffff;
+  --btn-bg-hover: #f8fafc;
+  --btn-fg: #0f172a;
+  --btn-border: #cbd5e1;
+  --btn-edge: #cbd5e1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  padding: 0.625rem 1rem;
+  border-radius: var(--radius-control);
+  border: 2px solid var(--btn-border);
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  font-weight: 700;
+  font-size: 0.875rem;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  box-shadow: 0 4px 0 var(--btn-edge);
+  cursor: pointer;
+  user-select: none;
+  transition: transform 90ms ease, box-shadow 90ms ease, background-color 140ms ease, border-color 140ms ease;
+}
+.btn-tactile:hover:not(:disabled) {
+  background: var(--btn-bg-hover);
+}
+.btn-tactile:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow: 0 1px 0 var(--btn-edge);
+}
+.btn-tactile:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  box-shadow: 0 2px 0 var(--btn-edge);
+}
+
+.btn-tactile-primary {
+  --btn-bg: #0f766e;
+  --btn-bg-hover: #0d6860;
+  --btn-fg: #ffffff;
+  --btn-border: #0f766e;
+  --btn-edge: #115e59;
+}
+.btn-tactile-success {
+  --btn-bg: #15803d;
+  --btn-bg-hover: #166534;
+  --btn-fg: #ffffff;
+  --btn-border: #15803d;
+  --btn-edge: #14532d;
+}
+.btn-tactile-amber {
+  --btn-bg: #b45309;
+  --btn-bg-hover: #92400e;
+  --btn-fg: #ffffff;
+  --btn-border: #b45309;
+  --btn-edge: #78350f;
+}
+.btn-tactile-danger {
+  --btn-bg: #dc2626;
+  --btn-bg-hover: #b91c1c;
+  --btn-fg: #ffffff;
+  --btn-border: #dc2626;
+  --btn-edge: #991b1b;
+}
+.btn-tactile-secondary {
+  --btn-bg: #ffffff;
+  --btn-bg-hover: #f1f5f9;
+  --btn-fg: #1e293b;
+  --btn-border: #cbd5e1;
+  --btn-edge: #94a3b8;
+}
+
+.progress-track-tactile {
+  width: 100%;
+  height: 12px;
+  border-radius: 9999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+.progress-fill-tactile {
+  height: 100%;
+  border-radius: 9999px;
+  transition: width 320ms var(--spring-snappy);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes popIn {
+  0% { transform: scale(0.86); opacity: 0; }
+  70% { transform: scale(1.06); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+.animate-pop-in {
+  animation: popIn 240ms var(--spring-snappy);
+}
+
+::selection {
+  background: #99f6e4;
+  color: #0f172a;
 }
 
 /* ── Safe area for notch devices ── */

@@ -1,30 +1,66 @@
 "use client";
+import { useRef } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { predictImage, explainGradCAM, explainLIME, explainSHAP, explainIG, explainELI5, fetchAvailableMethods } from "@/lib/api";
+import {
+  predictImage,
+  explainGradCAM,
+  explainLIME,
+  explainSHAP,
+  explainIG,
+  explainELI5,
+  fetchAvailableMethods,
+} from "@/lib/api";
 import { useAppStore } from "@/stores/app-store";
+import { useToast } from "@/components/ui/toast-provider";
 
 export function usePredict() {
-  const { setResult, threshold, addScanToHistory, setGradcamResult, setLimeResult, setShapResult, setIgResult, setEli5Result, setActiveXaiMethod } = useAppStore();
+  const {
+    setResult,
+    threshold,
+    addScanToHistory,
+    setGradcamResult,
+    setLimeResult,
+    setShapResult,
+    setIgResult,
+    setEli5Result,
+    setActiveXaiMethod,
+  } = useAppStore();
+  const { notify } = useToast();
+  const activeRunRef = useRef<AbortController | null>(null);
 
   return useMutation({
-    mutationFn: (file: File) => predictImage(file, threshold),
+    mutationFn: (file: File) => {
+      activeRunRef.current?.abort();
+      const ctrl = new AbortController();
+      activeRunRef.current = ctrl;
+      return predictImage(file, threshold, ctrl.signal);
+    },
     onSuccess: async (data, file) => {
       setResult(data);
+      notify(
+        data.clinical.referral_priority === "URGENT" || data.clinical.referral_priority === "EMERGENCY"
+          ? "warning"
+          : "success",
+        "Analysis complete",
+        `${data.total_detected} finding${data.total_detected === 1 ? "" : "s"} · ${data.clinical.referral_priority} · ${data.inference_ms}ms`,
+      );
 
-      // Add to session history
       const preview = useAppStore.getState().imagePreview;
       if (preview) {
         addScanToHistory(crypto.randomUUID(), data, preview);
       }
 
-      // Auto-trigger ALL explainability methods in parallel
       if (data.predictions.length > 0) {
         const topK = Math.min(data.predictions.length, 3);
         setActiveXaiMethod("gradcam");
+        const signal = activeRunRef.current?.signal;
 
-        // Check which methods are available, then fire them all
         let available: Record<string, boolean> = {
-          gradcam: true, lime: true, shap: true, ig: true, eli5: true,
+          gradcam: true,
+          lime: true,
+          shap: true,
+          ig: true,
+          eli5: true,
         };
         try {
           const methods = await fetchAvailableMethods();
@@ -39,37 +75,63 @@ export function usePredict() {
           // Fall back to defaults
         }
 
-        // Fire all available methods in parallel — each is independent
+        if (signal?.aborted) return;
+
         const tasks: Promise<void>[] = [];
+        const isCurrent = () => !signal?.aborted && useAppStore.getState().imageFile === file;
 
         if (available.gradcam) {
           tasks.push(
-            explainGradCAM(file, topK).then(setGradcamResult).catch(() => {}),
+            explainGradCAM(file, topK)
+              .then((res) => {
+                if (isCurrent()) setGradcamResult(res);
+              })
+              .catch(() => {}),
           );
         }
         if (available.lime) {
           tasks.push(
-            explainLIME(file, topK).then(setLimeResult).catch(() => {}),
+            explainLIME(file, topK)
+              .then((res) => {
+                if (isCurrent()) setLimeResult(res);
+              })
+              .catch(() => {}),
           );
         }
         if (available.shap) {
           tasks.push(
-            explainSHAP(file, topK).then(setShapResult).catch(() => {}),
+            explainSHAP(file, topK)
+              .then((res) => {
+                if (isCurrent()) setShapResult(res);
+              })
+              .catch(() => {}),
           );
         }
         if (available.ig) {
           tasks.push(
-            explainIG(file).then(setIgResult).catch(() => {}),
+            explainIG(file)
+              .then((res) => {
+                if (isCurrent()) setIgResult(res);
+              })
+              .catch(() => {}),
           );
         }
         if (available.eli5) {
           tasks.push(
-            explainELI5(file, topK).then(setEli5Result).catch(() => {}),
+            explainELI5(file, topK)
+              .then((res) => {
+                if (isCurrent()) setEli5Result(res);
+              })
+              .catch(() => {}),
           );
         }
 
         await Promise.allSettled(tasks);
       }
+    },
+    onError: (err: Error) => {
+      if (err.name === "AbortError") return;
+      notify("error", "Screening check failed", err.message);
     },
   });
 }

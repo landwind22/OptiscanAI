@@ -1,13 +1,14 @@
 """Gate router — status and debug endpoints for fundus gate v2."""
 
-import io
+import asyncio
 import logging
 import time
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
-from PIL import Image
+from fastapi import APIRouter, Depends, File, UploadFile
 
+from backend.app.core.auth import get_current_user
 from backend.app.core.config import settings
+from backend.app.core.uploads import read_upload_bounded, validate_and_open_image
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,9 @@ def set_learned_gate(gate) -> None:
     global _learned_gate, _gate_start_time
     _learned_gate = gate
     _gate_start_time = time.time()
+    from src.data.fundus_gate_v2 import set_shared_learned_gate
+
+    set_shared_learned_gate(gate)
 
 
 def get_learned_gate():
@@ -70,41 +74,18 @@ async def gate_status():
 
 
 @router.post("/validate")
-async def gate_validate(file: UploadFile = File(...)):
+async def gate_validate(file: UploadFile = File(...), _user=Depends(get_current_user)):
     """Debug endpoint — run full gate pipeline and return detailed breakdown.
 
     Always returns 200 (never 422). Designed for clinicians and ops to
     test gate behavior on specific images without triggering model inference.
     """
-    if not file.content_type or not file.content_type.startswith("image/"):
-        raise HTTPException(400, "File must be an image (JPEG/PNG)")
+    contents = await read_upload_bounded(file, settings.max_upload_size)
+    image = validate_and_open_image(contents)
 
-    contents = await file.read()
-    if len(contents) > settings.max_upload_size:
-        raise HTTPException(
-            413, f"File too large (max {settings.max_upload_size // 1024 // 1024}MB)"
-        )
+    from src.data.fundus_gate_v2 import gate_image
 
-    try:
-        image = Image.open(io.BytesIO(contents))
-        image.verify()
-        image = Image.open(io.BytesIO(contents))
-    except (OSError, SyntaxError) as e:
-        logger.warning("Invalid image upload: %s", e)
-        raise HTTPException(400, "Invalid or corrupted image file.")
-
-    # Always run with visual evidence enabled for the debug endpoint
-    from src.data.fundus_gate_v2 import FundusGateV2
-
-    debug_gate = FundusGateV2(
-        enabled=True,
-        learned_weight=settings.fundus_gate.learned_weight,
-        min_confidence=settings.fundus_gate.min_confidence,
-        model_path=settings.fundus_gate.model_path,
-        visual_evidence=True,
-    )
-
-    result = debug_gate.gate_image(image)
+    result = await asyncio.to_thread(gate_image, image, visual_evidence=True)
 
     return {
         "passed": result.passed,

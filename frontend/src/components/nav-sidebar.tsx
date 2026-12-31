@@ -99,7 +99,7 @@ export function MobileBottomNav() {
               <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={active ? 2 : 1.5}>
                 <path strokeLinecap="round" strokeLinejoin="round" d={item.icon} />
               </svg>
-              <span className="text-[10px] font-medium leading-tight">{item.label.split(" ")[0]}</span>
+              <span className="text-[11px] font-bold leading-tight">{item.label.split(" ")[0]}</span>
             </Link>
           );
         })}
@@ -153,7 +153,7 @@ export function NavSidebar() {
           <Image src="/logo.png" alt="OptiscanAI" width={32} height={32} className="w-8 h-8 rounded-lg shrink-0" priority />
           <div className="nav-rail-label">
             <div className="text-white font-bold text-sm tracking-tight">OptiscanAI</div>
-            <div className="text-slate-400 text-[10px] font-medium">Clinical Platform v3.0</div>
+            <div className="text-slate-300 text-xs font-medium">Clinical Platform v3.0</div>
           </div>
           <button
             onClick={() => setMobileMenuOpen(false)}
@@ -219,8 +219,8 @@ export function NavSidebar() {
             </span>
           </div>
           {health.data && (
-            <div className="nav-rail-label text-[10px] text-slate-400 mt-1">
-              {health.data.device} | {health.data.diseases_count} diseases
+            <div className="nav-rail-label text-xs text-slate-300 mt-1 tabular-nums">
+              {health.data.device} · {health.data.diseases_count} diseases
             </div>
           )}
         </div>
@@ -263,8 +263,10 @@ function SidebarLink({
     <Link
       href={item.href}
       onClick={onNav}
-      className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-        active ? "bg-teal-500/15 text-teal-400" : "text-slate-300 hover:bg-slate-800 hover:text-white"
+      className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-bold transition-colors border-2 ${
+        active
+          ? "bg-teal-500/20 text-teal-300 border-teal-400/50"
+          : "border-transparent text-slate-300 hover:bg-slate-800 hover:text-white"
       }`}
       title={item.label}
       aria-label={item.label}

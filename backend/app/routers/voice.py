@@ -18,6 +18,8 @@ Server sends:
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import json
 import logging
 import os
@@ -25,8 +27,11 @@ from uuid import uuid4
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from fastapi.websockets import WebSocketState
+from sqlalchemy import select
 
 from backend.app.core.config import settings
+from backend.app.core.security import decode_access_token
+from backend.app.core.uploads import validate_and_open_image
 from backend.app.core.voice_screening_session import (
     SessionPhase,
     VoiceScreeningSession,
@@ -45,6 +50,101 @@ def _is_enabled() -> bool:
     return os.getenv("VOICE_FIRST__ENABLED", "false").lower() in ("1", "true", "yes")
 
 
+def _ws_token(websocket: WebSocket) -> str | None:
+    cookie_token = websocket.cookies.get("os_access")
+    if cookie_token:
+        return cookie_token
+    auth = websocket.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth.split(" ", 1)[1].strip()
+    if settings.environment not in {"production", "staging"}:
+        return websocket.query_params.get("token")
+    return None
+
+
+async def _authorize_voice_ws(payload: dict) -> tuple[bool, str, dict | None]:
+    """Verify active user, clinician tier, and scan quota context when DB/billing are enabled."""
+    if not settings.database.enabled:
+        return True, "", None
+
+    from backend.app.core.db import session_factory
+    from backend.app.models.membership import Membership, MembershipStatus
+    from backend.app.models.organization import Organization
+    from backend.app.models.plan import TIER_RANK, Plan, PlanCode
+    from backend.app.models.subscription import Subscription
+    from backend.app.models.usage_event import UsageEventType
+    from backend.app.models.user import User
+    from backend.app.services.billing_service import roll_period_forward_if_needed
+    from backend.app.services.usage_service import count_events_in_period
+
+    factory = session_factory()
+    if factory is None:
+        return False, "Service unavailable", None
+
+    user_id = payload.get("sub")
+    org_id = payload.get("org")
+    if not user_id:
+        return False, "Unauthorized", None
+
+    async with factory() as db:
+        user = await db.get(User, user_id)
+        if user is None or not user.is_active:
+            return False, "Unauthorized", None
+
+        if not settings.billing.enabled:
+            return True, "", None
+
+        stmt = select(Membership).where(
+            Membership.user_id == user.id,
+            Membership.status == MembershipStatus.ACTIVE,
+        )
+        if org_id:
+            stmt = stmt.where(Membership.organization_id == org_id)
+        membership = (await db.execute(stmt.limit(1))).scalar_one_or_none()
+        if membership is None:
+            return False, "No active organization", None
+
+        organization = await db.get(Organization, membership.organization_id)
+        if organization is None:
+            return False, "No active organization", None
+
+        sub = (
+            await db.execute(
+                select(Subscription).where(Subscription.organization_id == organization.id)
+            )
+        ).scalar_one_or_none()
+        if sub is None:
+            return False, "No active subscription", None
+
+        await roll_period_forward_if_needed(db, sub)
+        await db.commit()
+        plan = await db.get(Plan, sub.plan_id)
+        plan_code = plan.code if plan else PlanCode.FREE.value
+        if not user.is_superuser and TIER_RANK.get(plan_code, 0) < TIER_RANK["clinician"]:
+            return False, "Voice screening requires the Clinician plan or higher", None
+
+        limit = plan.scan_limit_monthly if plan else 0
+        used = await count_events_in_period(
+            db,
+            organization_id=str(organization.id),
+            event_type=UsageEventType.SCAN,
+            period_start=sub.current_period_start,
+            period_end=sub.current_period_end,
+        )
+        if limit is not None and used >= limit:
+            return False, "Monthly scan quota exceeded", None
+
+        return (
+            True,
+            "",
+            {
+                "org_id": str(organization.id),
+                "user_id": str(user.id),
+                "period_end_iso": sub.current_period_end.isoformat(),
+            },
+        )
+
+
 @router.websocket("/v1/voice/stream")
 async def voice_stream(websocket: WebSocket) -> None:
     """Bidirectional voice streaming WebSocket endpoint."""
@@ -59,6 +159,21 @@ async def voice_stream(websocket: WebSocket) -> None:
         )
         await websocket.close(1008)
         return
+
+    ws_billing_meta: dict | None = None
+    ws_payload: dict | None = None
+    if settings.auth_enabled:
+        token = _ws_token(websocket)
+        ws_payload = decode_access_token(token) if token else None
+        if ws_payload is None:
+            await websocket.send_json({"type": "error", "error": "Unauthorized"})
+            await websocket.close(1008)
+            return
+        ok, err_msg, ws_billing_meta = await _authorize_voice_ws(ws_payload)
+        if not ok:
+            await websocket.send_json({"type": "error", "error": err_msg})
+            await websocket.close(1008)
+            return
 
     session_id = str(uuid4())
     logger.info("Voice session started: %s", session_id)
@@ -151,12 +266,7 @@ async def voice_stream(websocket: WebSocket) -> None:
                     if transcript:
                         session.add_transcript(transcript)
 
-                    # Acknowledge receipt
-                    await websocket.send_json(
-                        {
-                            "type": "response_start",
-                        }
-                    )
+                    await websocket.send_json({"type": "response_start"})
                     await websocket.send_json(
                         {
                             "type": "response_chunk",
@@ -164,15 +274,66 @@ async def voice_stream(websocket: WebSocket) -> None:
                         }
                     )
 
-                    # In production: run fundus gate + inference here
-                    # For now, acknowledge and let the REST API handle prediction
+                    image_b64 = data.get("image", "")
+                    result_message = _get_result_message(session.language)
+                    if isinstance(image_b64, str) and image_b64:
+                        try:
+                            raw_b64 = image_b64.split(",", 1)[1] if "," in image_b64 else image_b64
+                            max_b64_len = (settings.max_upload_size * 4 // 3) + 16
+                            if len(raw_b64) > max_b64_len:
+                                raise ValueError("Image exceeds max upload size")
+                            if ws_payload is not None and settings.billing.enabled:
+                                ok, err_msg, ws_billing_meta = await _authorize_voice_ws(ws_payload)
+                                if not ok:
+                                    result_message = err_msg
+                                    raise PermissionError(err_msg)
+                            img_bytes = base64.b64decode(raw_b64, validate=True)
+                            if len(img_bytes) > settings.max_upload_size:
+                                raise ValueError("Image exceeds max upload size")
+                            image = validate_and_open_image(img_bytes)
+                            from src.data.fundus_gate_v2 import gate_image
+
+                            gate_res = await asyncio.to_thread(gate_image, image)
+                            if not gate_res.passed:
+                                result_message = gate_res.reason
+                            else:
+                                from src.agents.graph import run_screening
+
+                                scan_id = str(uuid4())[:8]
+                                report = await run_screening(
+                                    image,
+                                    scan_id=scan_id,
+                                    voice_transcript=" ".join(session.transcripts),
+                                )
+                                result_message = report.get("clinical_narrative") or result_message
+                                if ws_billing_meta is not None:
+                                    from backend.app.core.db import session_factory
+                                    from backend.app.core.quota import _cache_bust
+                                    from backend.app.models.usage_event import UsageEventType
+                                    from backend.app.services.usage_service import record_event
+
+                                    factory = session_factory()
+                                    if factory is not None:
+                                        async with factory() as db:
+                                            await record_event(
+                                                db,
+                                                organization_id=ws_billing_meta["org_id"],
+                                                user_id=ws_billing_meta["user_id"],
+                                                event_type=UsageEventType.SCAN,
+                                                request_id=scan_id,
+                                            )
+                                            await db.commit()
+                                        _cache_bust(ws_billing_meta["org_id"])
+                        except PermissionError as exc:
+                            result_message = str(exc)
+                        except Exception as exc:
+                            logger.warning("Voice screening failed: %s", exc)
+                            result_message = (
+                                "Unable to analyze the image. Please recapture and try again."
+                            )
+
                     session.phase = SessionPhase.REPORTING
-                    await websocket.send_json(
-                        {
-                            "type": "response_chunk",
-                            "data": _get_result_message(session.language),
-                        }
-                    )
+                    await websocket.send_json({"type": "response_chunk", "data": result_message})
                     await websocket.send_json({"type": "response_end"})
 
     except WebSocketDisconnect:
@@ -183,7 +344,7 @@ async def voice_stream(websocket: WebSocket) -> None:
             await websocket.send_json(
                 {
                     "type": "error",
-                    "error": str(e),
+                    "error": "Voice processing error. Please retry.",
                 }
             )
     finally:

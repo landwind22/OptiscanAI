@@ -140,9 +140,14 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Agent startup failed (non-fatal): {e}", exc_info=True)
 
+    from backend.app.middleware.load_shedder import lag_monitor
+
+    lag_monitor.start()
+
     yield
 
     # ── Shutdown (reverse order) ──
+    await lag_monitor.stop()
     if orchestrator:
         await orchestrator.stop()
     model_service.unload()
@@ -214,7 +219,24 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 # ── Middleware stack (order matters: last added = first executed) ──
 
-# 1. CORS - allow credentials for SaaS frontend (cookies + Authorization header)
+# 1. GZIP compression for large responses (explainability payloads, base64 images)
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+# 2. Request ID tracing
+from backend.app.middleware.request_id import RequestIDMiddleware
+
+app.add_middleware(RequestIDMiddleware)
+
+# 3. Rate limiting
+from backend.app.middleware.rate_limit import RateLimiterMiddleware
+
+app.add_middleware(RateLimiterMiddleware, requests_per_minute=settings.rate_limit_per_minute)
+
+from backend.app.middleware.load_shedder import EventLoopLoadShedderMiddleware
+
+app.add_middleware(EventLoopLoadShedderMiddleware)
+
+# 5. CORS outermost so 429/503 responses include cross-origin headers
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
@@ -222,19 +244,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# 2. GZIP compression for large responses (explainability payloads, base64 images)
-app.add_middleware(GZipMiddleware, minimum_size=1000)
-
-# 3. Request ID tracing
-from backend.app.middleware.request_id import RequestIDMiddleware
-
-app.add_middleware(RequestIDMiddleware)
-
-# 4. Rate limiting
-from backend.app.middleware.rate_limit import RateLimiterMiddleware
-
-app.add_middleware(RateLimiterMiddleware, requests_per_minute=settings.rate_limit_per_minute)
 
 
 # 5. Security headers

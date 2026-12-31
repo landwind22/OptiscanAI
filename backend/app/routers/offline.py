@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
@@ -37,24 +38,12 @@ router = APIRouter(prefix="/api/v1/offline", tags=["offline-rag"])
 # configured via the OFFLINE_RAG__ENABLED env var).  We check at request
 # time via a helper so the app can start regardless.
 
-_ENABLED: Optional[bool] = None
-
 
 def _is_enabled() -> bool:
     """Check if offline RAG is enabled via settings or env var."""
-    global _ENABLED
-    if _ENABLED is None:
-        # Prefer the pydantic settings value; fall back to raw env var
-        _ENABLED = (
-            getattr(settings, "offline_rag", None) is not None and settings.offline_rag.enabled
-        )
-        if not _ENABLED:
-            _ENABLED = os.getenv("OFFLINE_RAG__ENABLED", "false").lower() in (
-                "1",
-                "true",
-                "yes",
-            )
-    return _ENABLED
+    if getattr(settings, "offline_rag", None) is not None and settings.offline_rag.enabled:
+        return True
+    return os.getenv("OFFLINE_RAG__ENABLED", "false").lower() in ("1", "true", "yes")
 
 
 def _require_enabled() -> None:
@@ -221,8 +210,8 @@ async def offline_status() -> Dict[str, Any]:
 
 @router.post("/sync", response_model=SyncTriggerResponse)
 async def trigger_sync(
+    background_tasks: BackgroundTasks,
     body: Optional[SyncTriggerRequest] = None,
-    background_tasks: BackgroundTasks = BackgroundTasks(),
 ) -> Dict[str, str]:
     """Trigger a delta sync in the background.
 
@@ -402,49 +391,57 @@ async def compute_bundle_delta(body: DeltaRequest) -> Dict[str, Any]:
             "is_full_update": False,
         }
 
-    # Compute delta by comparing hashes
+    # Compute delta by comparing hashes (supports list[dict] and dict[str, str] manifests)
     server_manifest = latest_info.get("contents", {})
-    server_files = server_manifest.get("files", {}) if isinstance(server_manifest, dict) else {}
+    raw_files = server_manifest.get("files", {}) if isinstance(server_manifest, dict) else {}
+    manifest_sizes = (
+        server_manifest.get("file_sizes", {}) if isinstance(server_manifest, dict) else {}
+    )
+    file_hashes: Dict[str, str] = {}
+    file_sizes: Dict[str, int] = {}
+    if isinstance(raw_files, list):
+        for entry in raw_files:
+            if isinstance(entry, dict) and entry.get("name"):
+                name = str(entry["name"])
+                file_hashes[name] = str(entry.get("sha256", ""))
+                file_sizes[name] = int(entry.get("size_bytes", 0))
+    elif isinstance(raw_files, dict):
+        for name, server_hash in raw_files.items():
+            file_hashes[name] = server_hash if isinstance(server_hash, str) else ""
+            file_sizes[name] = int(manifest_sizes.get(name, 0))
 
     changed = []
     total_bytes = 0
 
-    for filename, server_hash in server_files.items():
+    for filename, server_hash in file_hashes.items():
         client_hash = body.component_hashes.get(filename)
-        size = (
-            server_manifest.get("file_sizes", {}).get(filename, 0)
-            if isinstance(server_manifest, dict)
-            else 0
-        )
+        size = file_sizes.get(filename, 0)
 
         if client_hash is None:
-            # New component
             changed.append(
                 DeltaComponent(
                     filename=filename,
                     action="add",
-                    sha256=server_hash if isinstance(server_hash, str) else "",
+                    sha256=server_hash,
                     size_bytes=size,
                     download_url=f"/api/v1/offline/bundle/component/{filename}",
                 )
             )
             total_bytes += size
         elif client_hash != server_hash:
-            # Updated component
             changed.append(
                 DeltaComponent(
                     filename=filename,
                     action="update",
-                    sha256=server_hash if isinstance(server_hash, str) else "",
+                    sha256=server_hash,
                     size_bytes=size,
                     download_url=f"/api/v1/offline/bundle/component/{filename}",
                 )
             )
             total_bytes += size
 
-    # Check for deleted components
     for client_file in body.component_hashes:
-        if client_file not in server_files:
+        if client_file not in file_hashes:
             changed.append(
                 DeltaComponent(
                     filename=client_file,
@@ -452,7 +449,7 @@ async def compute_bundle_delta(body: DeltaRequest) -> Dict[str, Any]:
                 )
             )
 
-    is_full = len(changed) > len(server_files) * 0.5
+    is_full = bool(file_hashes) and len(changed) > len(file_hashes) * 0.5
 
     return {
         "current_version": body.current_version,
@@ -461,6 +458,39 @@ async def compute_bundle_delta(body: DeltaRequest) -> Dict[str, Any]:
         "total_download_bytes": total_bytes,
         "is_full_update": is_full,
     }
+
+
+@router.get("/bundle/component/{filename}")
+async def download_bundle_component(filename: str) -> StreamingResponse:
+    """Download a single file from the offline RAG index dir (path-traversal safe)."""
+    _require_enabled()
+
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", filename) or ".." in filename:
+        raise HTTPException(status_code=400, detail="Invalid component filename")
+
+    from pathlib import Path
+
+    index_root = Path(settings.offline_rag.index_dir).resolve()
+    target = (index_root / filename).resolve()
+    if target.parent != index_root or not target.is_file():
+        raise HTTPException(status_code=404, detail=f"Component not found: {filename}")
+
+    def _iter_component():
+        with open(target, "rb") as f:
+            while True:
+                chunk = f.read(1 << 16)
+                if not chunk:
+                    break
+                yield chunk
+
+    return StreamingResponse(
+        _iter_component(),
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="{target.name}"',
+            "Content-Length": str(target.stat().st_size),
+        },
+    )
 
 
 @router.post("/search", response_model=SearchResponse)

@@ -1,9 +1,12 @@
 """Immutable audit trail for model lifecycle events.
 Records training runs, deployments, predictions, and configuration changes."""
 
+import fcntl
 import hashlib
 import json
 import logging
+import threading
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -35,13 +38,68 @@ class AuditEvent:
     checksum: str = ""  # SHA-256 of event for integrity
 
 
+_DIR_LOCKS: dict[str, threading.Lock] = {}
+_DIR_LOCKS_GUARD = threading.Lock()
+
+
+def _dir_lock(log_dir: Path) -> threading.Lock:
+    key = str(log_dir.resolve())
+    with _DIR_LOCKS_GUARD:
+        lock = _DIR_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _DIR_LOCKS[key] = lock
+        return lock
+
+
+def _read_last_nonempty_line(path: Path) -> str:
+    """Read the last non-empty UTF-8 line from a file by seeking from the end."""
+    with open(path, "rb") as f:
+        f.seek(0, 2)
+        end = f.tell()
+        if end == 0:
+            return ""
+        chunk_size = 4096
+        pos = end
+        buf = b""
+        while pos > 0:
+            read_size = min(chunk_size, pos)
+            pos -= read_size
+            f.seek(pos)
+            buf = f.read(read_size) + buf
+            lines = [ln.strip() for ln in buf.splitlines() if ln.strip()]
+            if len(lines) >= 2 or (pos == 0 and lines):
+                return lines[-1].decode("utf-8")
+        return ""
+
+
 class AuditTrail:
     """Append-only audit log with integrity verification."""
 
     def __init__(self, log_dir: str = "logs/audit"):
         self.log_dir = Path(log_dir)
         self.log_dir.mkdir(parents=True, exist_ok=True)
-        self._last_checksum = ""
+        self._lock = _dir_lock(self.log_dir)
+        self._lock_path = self.log_dir / ".audit.lock"
+        self._last_checksum = self._load_last_checksum()
+
+    @contextmanager
+    def _locked(self):
+        with self._lock:
+            with open(self._lock_path, "a+") as lock_file:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+    def _load_last_checksum(self) -> str:
+        log_files = sorted(self.log_dir.glob("audit_*.jsonl"))
+        for log_file in reversed(log_files):
+            last_line = _read_last_nonempty_line(log_file)
+            if last_line:
+                return str(json.loads(last_line).get("checksum", ""))
+        return ""
 
     def _compute_checksum(self, event_data: str) -> str:
         """Chain checksums for tamper detection."""
@@ -55,22 +113,24 @@ class AuditTrail:
         event_data = json.dumps(
             {"type": event_type.value, "actor": actor, "details": details, "model": model_version}
         )
-        checksum = self._compute_checksum(event_data)
-        self._last_checksum = checksum
+        with self._locked():
+            self._last_checksum = self._load_last_checksum()
+            checksum = self._compute_checksum(event_data)
+            self._last_checksum = checksum
 
-        event = AuditEvent(
-            event_type=event_type.value,
-            timestamp=datetime.now(timezone.utc).isoformat(),
-            actor=actor,
-            details=details,
-            model_version=model_version,
-            checksum=checksum,
-        )
+            event = AuditEvent(
+                event_type=event_type.value,
+                timestamp=datetime.now(timezone.utc).isoformat(),
+                actor=actor,
+                details=details,
+                model_version=model_version,
+                checksum=checksum,
+            )
 
-        # Append to daily log file
-        log_file = self.log_dir / f"audit_{datetime.now(timezone.utc).strftime('%Y-%m')}.jsonl"
-        with open(log_file, "a") as f:
-            f.write(json.dumps(asdict(event)) + "\n")
+            log_file = self.log_dir / f"audit_{datetime.now(timezone.utc).strftime('%Y-%m')}.jsonl"
+            with open(log_file, "a") as f:
+                f.write(json.dumps(asdict(event)) + "\n")
+                f.flush()
 
         logger.info(f"Audit: {event_type.value} by {actor} [{checksum[:8]}]")
         return event
@@ -110,26 +170,32 @@ class AuditTrail:
 
     def verify_integrity(self) -> bool:
         """Verify the chain of checksums hasn't been tampered with."""
-        log_files = sorted(self.log_dir.glob("audit_*.jsonl"))
-        prev_checksum = ""
+        with self._locked():
+            log_files = sorted(self.log_dir.glob("audit_*.jsonl"))
+            prev_checksum = ""
 
-        for log_file in log_files:
-            with open(log_file) as f:
-                for line in f:
-                    event = json.loads(line.strip())
-                    event_data = json.dumps(
-                        {
-                            "type": event["event_type"],
-                            "actor": event["actor"],
-                            "details": event["details"],
-                            "model": event["model_version"],
-                        }
-                    )
-                    expected = hashlib.sha256(f"{prev_checksum}{event_data}".encode()).hexdigest()
-                    if event["checksum"] != expected:
-                        logger.error(f"Integrity check FAILED at {event['timestamp']}")
-                        return False
-                    prev_checksum = event["checksum"]
+            for log_file in log_files:
+                with open(log_file) as f:
+                    for line in f:
+                        stripped = line.strip()
+                        if not stripped:
+                            continue
+                        event = json.loads(stripped)
+                        event_data = json.dumps(
+                            {
+                                "type": event["event_type"],
+                                "actor": event["actor"],
+                                "details": event["details"],
+                                "model": event["model_version"],
+                            }
+                        )
+                        expected = hashlib.sha256(
+                            f"{prev_checksum}{event_data}".encode()
+                        ).hexdigest()
+                        if event["checksum"] != expected:
+                            logger.error(f"Integrity check FAILED at {event['timestamp']}")
+                            return False
+                        prev_checksum = event["checksum"]
 
         logger.info("Audit trail integrity verified")
         return True

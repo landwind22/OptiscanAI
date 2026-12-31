@@ -88,14 +88,23 @@ class VoiceHistoryExtractor:
         self._llm = llm_client
 
     async def extract(self, transcript: str) -> dict:
-        """Extract clinical data — tries LLM first, falls back to rules."""
-        if self._llm:
+        """Extract clinical data — fast rules for local GGUF when matched, else LLM with fallback."""
+        from src.agents import llm
+
+        rules_result = self.extract_with_rules(transcript)
+        has_rules_signal = bool(
+            rules_result["conditions"] or rules_result["symptoms"] or rules_result["duration"]
+        )
+        if self._llm is None and llm.get_provider() == "local_gguf" and has_rules_signal:
+            return rules_result
+
+        if self._llm or llm.is_available():
             try:
                 return await self.extract_with_llm(transcript)
             except Exception as e:
                 logger.warning("LLM extraction failed, falling back to rules: %s", e)
 
-        return self.extract_with_rules(transcript)
+        return rules_result
 
     async def extract_with_llm(self, transcript: str) -> dict:
         """LLM-based structured extraction."""

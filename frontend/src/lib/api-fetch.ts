@@ -24,16 +24,24 @@ export class ApiError extends Error {
   }
 }
 
+let refreshInFlight: Promise<boolean> | null = null;
+
 async function callRefresh(): Promise<boolean> {
-  try {
-    const r = await fetch("/api/auth/refresh", {
-      method: "POST",
-      credentials: "include",
-    });
-    return r.ok;
-  } catch {
-    return false;
-  }
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = (async () => {
+    try {
+      const r = await fetch("/api/v1/auth/refresh", {
+        method: "POST",
+        credentials: "include",
+      });
+      return r.ok;
+    } catch {
+      return false;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+  return refreshInFlight;
 }
 
 export async function apiFetch(input: RequestInfo | URL, init?: ApiFetchOptions): Promise<Response> {

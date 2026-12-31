@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from backend.app.core.config import settings
 
@@ -199,15 +199,27 @@ async def query_audit_log(
     Returns recent audit events from the immutable audit trail.
     """
     try:
-        from src.governance.audit import AuditTrail
+        from src.governance.audit import AuditEventType, AuditTrail
+
+        et = None
+        if event_type:
+            try:
+                et = AuditEventType(event_type)
+            except ValueError:
+                raise HTTPException(
+                    400,
+                    f"Invalid event_type. Must be one of: {[e.value for e in AuditEventType]}",
+                )
 
         trail = AuditTrail()
-        entries = trail.get_recent(limit=limit, event_type=event_type)
+        entries = trail.get_events(event_type=et, limit=limit)
 
         return {
             "total": len(entries),
             "entries": entries,
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Audit log query failed: {e}", exc_info=True)
         return {"error": str(e), "entries": []}
@@ -220,11 +232,11 @@ async def verify_audit_integrity() -> dict:
         from src.governance.audit import AuditTrail
 
         trail = AuditTrail()
-        result = trail.verify_integrity()
+        valid = bool(trail.verify_integrity())
 
         return {
-            "integrity_verified": result.get("valid", False),
-            "details": result,
+            "integrity_verified": valid,
+            "details": {"valid": valid},
         }
     except Exception as e:
         logger.error(f"Audit integrity check failed: {e}", exc_info=True)

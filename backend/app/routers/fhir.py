@@ -6,13 +6,16 @@ for embedded clinical workflow in UgandaEMR, OpenMRS, and international EHRs.
 
 from __future__ import annotations
 
+import json
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
+from backend.app.core.config import settings
 from backend.app.core.feature_gate import require_tier
 from backend.app.integrations.fhir.resources import (
     build_diagnostic_report,
@@ -101,8 +104,49 @@ class CreateScreeningBundleRequest(BaseModel):
     practitioner_id: Optional[str] = ""
 
 
-# In-memory session store for SMART launch tokens (in production backed by Redis / DB)
 _LAUNCH_SESSIONS: Dict[str, Dict[str, Any]] = {}
+_LAUNCH_SESSION_TTL_S = 900
+_MAX_LAUNCH_SESSIONS = 1000
+
+
+def _prune_launch_sessions(now: float) -> None:
+    expired = [
+        k
+        for k, v in _LAUNCH_SESSIONS.items()
+        if now - v.get("created_at", 0) > _LAUNCH_SESSION_TTL_S
+    ]
+    for k in expired:
+        _LAUNCH_SESSIONS.pop(k, None)
+    if len(_LAUNCH_SESSIONS) >= _MAX_LAUNCH_SESSIONS:
+        oldest = sorted(_LAUNCH_SESSIONS.items(), key=lambda kv: kv[1].get("created_at", 0))
+        for k, _ in oldest[: len(_LAUNCH_SESSIONS) - _MAX_LAUNCH_SESSIONS + 1]:
+            _LAUNCH_SESSIONS.pop(k, None)
+
+
+def _lookup_logged_predictions(scan_id: str) -> tuple[list[dict], str]:
+    log_dir = Path(settings.prediction_log_dir)
+    if not log_dir.exists():
+        return [], ""
+    for log_file in sorted(log_dir.glob("predictions_*.jsonl"), reverse=True)[:30]:
+        try:
+            lines = log_file.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in reversed(lines):
+            if not line or scan_id not in line:
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if entry.get("request_id") == scan_id and entry.get("event") != "gate_rejection":
+                preds = entry.get("top_predictions", [])
+                priority = entry.get("referral_priority", "")
+                narrative = (
+                    f"Logged screening result ({len(preds)} finding(s), priority: {priority})."
+                )
+                return preds, narrative
+    return [], ""
 
 
 @router.get("/smart/launch")
@@ -111,11 +155,13 @@ async def handle_smart_launch(
     iss: str = Query(..., description="EHR FHIR endpoint URL"),
 ) -> Dict[str, Any]:
     """Handle EHR launch initiation from OpenMRS / UgandaEMR."""
+    now = time.time()
+    _prune_launch_sessions(now)
     session_id = str(uuid.uuid4())[:8]
     _LAUNCH_SESSIONS[launch] = {
         "session_id": session_id,
         "iss": iss,
-        "created_at": time.time(),
+        "created_at": now,
         "patient_id": f"PAT-{session_id}",
     }
     return {
@@ -133,9 +179,14 @@ async def exchange_smart_token(req: SmartTokenRequest) -> SmartTokenResponse:
     if not req.code:
         raise HTTPException(status_code=400, detail="Missing authorization code")
 
-    # In mock/test environment, generate authenticated token with patient context
+    now = time.time()
+    _prune_launch_sessions(now)
+    session = _LAUNCH_SESSIONS.pop(req.code, None)
+    if settings.environment == "production" and session is None:
+        raise HTTPException(status_code=401, detail="Invalid or expired authorization code")
+
     token_id = str(uuid.uuid4())
-    patient_ref = f"PAT-UG-{req.code[:6]}"
+    patient_ref = session["patient_id"] if session else f"PAT-UG-{req.code[:6]}"
 
     return SmartTokenResponse(
         access_token=f"smart_token_{token_id}",
@@ -158,11 +209,12 @@ async def get_diagnostic_report(
     _=Depends(require_tier("health_system", feature="fhir")),
 ):
     """Return FHIR R4 DiagnosticReport for a screening scan."""
+    predictions, narrative = _lookup_logged_predictions(scan_id)
     report = build_diagnostic_report(
         scan_id=scan_id,
         patient_ref="unknown",
-        predictions=[],
-        clinical_narrative="",
+        predictions=predictions,
+        clinical_narrative=narrative,
     )
     return report
 
@@ -173,10 +225,12 @@ async def get_fhir_bundle(
     _=Depends(require_tier("health_system", feature="fhir")),
 ):
     """Return FHIR R4 Bundle (DiagnosticReport + Observations)."""
+    predictions, narrative = _lookup_logged_predictions(scan_id)
     bundle = build_fhir_bundle(
         scan_id=scan_id,
         patient_ref="unknown",
-        predictions=[],
+        predictions=predictions,
+        clinical_narrative=narrative,
     )
     return bundle
 

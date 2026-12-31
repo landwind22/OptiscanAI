@@ -4,6 +4,9 @@ const BACKEND_URL = process.env.BACKEND_URL ?? "http://localhost:8080";
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  experimental: {
+    proxyTimeout: 120_000,
+  },
   headers: async () => [
     {
       source: "/sw.js",

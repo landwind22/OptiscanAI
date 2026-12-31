@@ -41,8 +41,8 @@ def generate_synthetic_fundus(size: int = 512, valid: bool = True) -> bytes:
         # Retina orange-red field
         mask = dist_from_center <= radius
         arr[mask, 0] = 185  # Red
-        arr[mask, 1] = 65   # Green
-        arr[mask, 2] = 30   # Blue
+        arr[mask, 1] = 65  # Green
+        arr[mask, 2] = 30  # Blue
 
         # Optic disc (yellowish-bright circular spot)
         disc_y, disc_x = cy, cx - int(radius * 0.45)
@@ -131,7 +131,9 @@ class AppFlowAuditor:
             latency = round((time.time() - t0) * 1000, 2)
             return 0, str(exc), latency
 
-    def record_step(self, flow: str, step_name: str, passed: bool, status: int, latency: float, details: str):
+    def record_step(
+        self, flow: str, step_name: str, passed: bool, status: int, latency: float, details: str
+    ):
         item = {
             "step": step_name,
             "passed": passed,
@@ -153,8 +155,20 @@ class AppFlowAuditor:
 
         # Root liveness
         s, b, lat = self.http_request("/health")
-        p = s == 200 and isinstance(b, dict) and b.get("status") == "healthy" and b.get("model_loaded") is True
-        self.record_step(flow, "Root Health Check", p, s, lat, f"Model loaded: {b.get('model_loaded')}, Diseases: {b.get('diseases_count')}")
+        p = (
+            s == 200
+            and isinstance(b, dict)
+            and b.get("status") == "healthy"
+            and b.get("model_loaded") is True
+        )
+        self.record_step(
+            flow,
+            "Root Health Check",
+            p,
+            s,
+            lat,
+            f"Model loaded: {b.get('model_loaded')}, Diseases: {b.get('diseases_count')}",
+        )
 
         # Readiness
         s, b, lat = self.http_request("/health/ready")
@@ -164,12 +178,21 @@ class AppFlowAuditor:
         # Model SLA status
         s, b, lat = self.http_request("/health/model")
         p = s == 200 and isinstance(b, dict) and b.get("sla_compliant") is True
-        self.record_step(flow, "Model SLA Compliance", p, s, lat, f"SLA Compliant: {b.get('sla_compliant')}, Uptime: {b.get('uptime_seconds', 0):.0f}s")
+        self.record_step(
+            flow,
+            "Model SLA Compliance",
+            p,
+            s,
+            lat,
+            f"SLA Compliant: {b.get('sla_compliant')}, Uptime: {b.get('uptime_seconds', 0):.0f}s",
+        )
 
         # Gate status
         s, b, lat = self.http_request("/health/gate")
         p = s == 200 and isinstance(b, dict) and b.get("alert_active") is False
-        self.record_step(flow, "Gate Health Probe", p, s, lat, f"Alert Active: {b.get('alert_active')}")
+        self.record_step(
+            flow, "Gate Health Probe", p, s, lat, f"Alert Active: {b.get('alert_active')}"
+        )
 
     def verify_flow_2_clinical_knowledge(self):
         flow = "Flow 2: Clinical Knowledge & Taxonomy"
@@ -184,17 +207,38 @@ class AppFlowAuditor:
         # Clinical disease info
         s, b, lat = self.http_request("/api/v1/clinical/disease-info")
         p = s == 200 and isinstance(b, dict) and b.get("total", 0) >= 20
-        self.record_step(flow, "Clinical Disease Details", p, s, lat, f"Documented profiles: {b.get('total')}")
+        self.record_step(
+            flow, "Clinical Disease Details", p, s, lat, f"Documented profiles: {b.get('total')}"
+        )
 
         # Specific disease lookup (DR)
         s, b, lat = self.http_request("/api/v1/clinical/disease-info/DR")
         p = s == 200 and isinstance(b, dict) and b.get("code") == "DR"
-        self.record_step(flow, "Single Disease Profile (DR)", p, s, lat, f"Name: {b.get('name')}, Category: {b.get('category')}")
+        self.record_step(
+            flow,
+            "Single Disease Profile (DR)",
+            p,
+            s,
+            lat,
+            f"Name: {b.get('name')}, Category: {b.get('category')}",
+        )
 
         # Knowledge Graph edges & priors
         s, b, lat = self.http_request("/api/v1/clinical/knowledge-graph")
-        p = s == 200 and isinstance(b, dict) and b.get("diseases", 0) >= 20 and b.get("edges", 0) >= 20
-        self.record_step(flow, "Knowledge Graph Reasoning", p, s, lat, f"{b.get('diseases')} nodes, {b.get('edges')} relations")
+        p = (
+            s == 200
+            and isinstance(b, dict)
+            and b.get("diseases", 0) >= 20
+            and b.get("edges", 0) >= 20
+        )
+        self.record_step(
+            flow,
+            "Knowledge Graph Reasoning",
+            p,
+            s,
+            lat,
+            f"{b.get('diseases')} nodes, {b.get('edges')} relations",
+        )
 
     def verify_flow_3_quality_gate(self):
         flow = "Flow 3: Image Intake Quality Gate v2"
@@ -202,19 +246,55 @@ class AppFlowAuditor:
 
         # Rejection of invalid non-fundus image via /predict
         bad_img = generate_synthetic_fundus(size=32, valid=False)
-        s, b, lat = self.http_request("/api/v1/predict", method="POST", files={"file": ("invalid.jpg", bad_img, "image/jpeg")})
-        p = s == 422 and isinstance(b, dict) and b.get("detail", {}).get("error") == "non_fundus_image"
-        self.record_step(flow, "Predict Pipeline Non-Fundus Block (422)", p, s, lat, f"Rejection: {b.get('detail', {}).get('message')}")
+        s, b, lat = self.http_request(
+            "/api/v1/predict", method="POST", files={"file": ("invalid.jpg", bad_img, "image/jpeg")}
+        )
+        p = (
+            s == 422
+            and isinstance(b, dict)
+            and b.get("detail", {}).get("error") == "non_fundus_image"
+        )
+        self.record_step(
+            flow,
+            "Predict Pipeline Non-Fundus Block (422)",
+            p,
+            s,
+            lat,
+            f"Rejection: {b.get('detail', {}).get('message')}",
+        )
 
         # Diagnostic gate assessment
-        s, b, lat = self.http_request("/api/v1/gate/validate", method="POST", files={"file": ("check.jpg", bad_img, "image/jpeg")})
+        s, b, lat = self.http_request(
+            "/api/v1/gate/validate",
+            method="POST",
+            files={"file": ("check.jpg", bad_img, "image/jpeg")},
+        )
         p = s == 200 and isinstance(b, dict) and b.get("passed") is False
-        self.record_step(flow, "Diagnostic Gate Validation", p, s, lat, f"Passed: {b.get('passed')}, Layer: {b.get('layer')}")
+        self.record_step(
+            flow,
+            "Diagnostic Gate Validation",
+            p,
+            s,
+            lat,
+            f"Passed: {b.get('passed')}, Layer: {b.get('layer')}",
+        )
 
         # Gate service operational status
         s, b, lat = self.http_request("/api/v1/gate/status")
-        p = s == 200 and isinstance(b, dict) and b.get("enabled") is True and b.get("learned_model_loaded") is True
-        self.record_step(flow, "Gate Engine Operational Status", p, s, lat, f"Gate v{b.get('gate_version')}, Learned loaded: {b.get('learned_model_loaded')}")
+        p = (
+            s == 200
+            and isinstance(b, dict)
+            and b.get("enabled") is True
+            and b.get("learned_model_loaded") is True
+        )
+        self.record_step(
+            flow,
+            "Gate Engine Operational Status",
+            p,
+            s,
+            lat,
+            f"Gate v{b.get('gate_version')}, Learned loaded: {b.get('learned_model_loaded')}",
+        )
 
     def verify_flow_4_prediction_and_triage(self):
         flow = "Flow 4: Clinical Screening & Referral Triage"
@@ -222,7 +302,11 @@ class AppFlowAuditor:
 
         # Multi-label prediction on valid fundus photo
         valid_img = generate_synthetic_fundus(size=512, valid=True)
-        s, b, lat = self.http_request("/api/v1/predict", method="POST", files={"file": ("fundus.jpg", valid_img, "image/jpeg")})
+        s, b, lat = self.http_request(
+            "/api/v1/predict",
+            method="POST",
+            files={"file": ("fundus.jpg", valid_img, "image/jpeg")},
+        )
         p = (
             s == 200
             and isinstance(b, dict)
@@ -231,15 +315,33 @@ class AppFlowAuditor:
             and "clinical" in b
             and b.get("fundus_gate", {}).get("passed") is True
         )
-        triage = b.get("clinical", {}).get("referral_priority", "UNKNOWN") if isinstance(b, dict) else "N/A"
+        triage = (
+            b.get("clinical", {}).get("referral_priority", "UNKNOWN")
+            if isinstance(b, dict)
+            else "N/A"
+        )
         preds_cnt = len(b.get("predictions", [])) if isinstance(b, dict) else 0
         gate_conf = b.get("fundus_gate", {}).get("confidence", 0.0) if isinstance(b, dict) else 0.0
-        self.record_step(flow, "Full-Stack Fundus Screening", p, s, lat, f"Referral: {triage}, Detected: {preds_cnt} classes, Gate Conf: {gate_conf:.1%}")
+        self.record_step(
+            flow,
+            "Full-Stack Fundus Screening",
+            p,
+            s,
+            lat,
+            f"Referral: {triage}, Detected: {preds_cnt} classes, Gate Conf: {gate_conf:.1%}",
+        )
 
         # Edge runtime status
         s, b, lat = self.http_request("/api/v1/predict/edge/status")
         p = s == 200 and isinstance(b, dict) and "parity_tolerance" in b
-        self.record_step(flow, "Edge Runtime Service Status", p, s, lat, f"Tolerance: {b.get('parity_tolerance')}")
+        self.record_step(
+            flow,
+            "Edge Runtime Service Status",
+            p,
+            s,
+            lat,
+            f"Tolerance: {b.get('parity_tolerance')}",
+        )
 
     def verify_flow_5_explainability(self):
         flow = "Flow 5: Visual Explainability & Saliency"
@@ -249,7 +351,9 @@ class AppFlowAuditor:
         s, b, lat = self.http_request("/api/v1/explain/available")
         p = s == 200 and isinstance(b, dict) and len(b.get("methods", [])) >= 3
         methods = b.get("methods", []) if isinstance(b, dict) else []
-        self.record_step(flow, "Explainability Methods Discovery", p, s, lat, f"Algorithms: {', '.join(methods)}")
+        self.record_step(
+            flow, "Explainability Methods Discovery", p, s, lat, f"Algorithms: {', '.join(methods)}"
+        )
 
         # Grad-CAM heatmap generation
         valid_img = generate_synthetic_fundus(size=256, valid=True)
@@ -258,9 +362,24 @@ class AppFlowAuditor:
             method="POST",
             files={"file": ("retina_explain.jpg", valid_img, "image/jpeg")},
         )
-        p = s == 200 and isinstance(b, dict) and ("heatmaps" in b or "heatmap" in b or "explanation" in b)
-        heatmaps_cnt = len(b.get("heatmaps", [])) if isinstance(b, dict) and isinstance(b.get("heatmaps"), list) else 0
-        self.record_step(flow, "Grad-CAM Saliency Heatmap Generation", p, s, lat, f"Heatmaps generated: {heatmaps_cnt}")
+        p = (
+            s == 200
+            and isinstance(b, dict)
+            and ("heatmaps" in b or "heatmap" in b or "explanation" in b)
+        )
+        heatmaps_cnt = (
+            len(b.get("heatmaps", []))
+            if isinstance(b, dict) and isinstance(b.get("heatmaps"), list)
+            else 0
+        )
+        self.record_step(
+            flow,
+            "Grad-CAM Saliency Heatmap Generation",
+            p,
+            s,
+            lat,
+            f"Heatmaps generated: {heatmaps_cnt}",
+        )
 
     def verify_flow_6_auth_and_password_visibility_ui(self):
         flow = "Flow 6: Authentication & Password Visibility UI"
@@ -269,21 +388,50 @@ class AppFlowAuditor:
         # Sign-up page HTML
         s, b, lat = self.http_request("/sign-up")
         html = str(b)
-        has_toggle = 'aria-label="Show password"' in html or 'Show password' in html or 'signup-password' in html
+        has_toggle = (
+            'aria-label="Show password"' in html
+            or "Show password" in html
+            or "signup-password" in html
+        )
         p = s == 200 and has_toggle
-        self.record_step(flow, "Sign-up Page & Password Visibility Toggle", p, s, lat, f"Password toggle verified: {has_toggle}")
+        self.record_step(
+            flow,
+            "Sign-up Page & Password Visibility Toggle",
+            p,
+            s,
+            lat,
+            f"Password toggle verified: {has_toggle}",
+        )
 
         # Sign-in page HTML
         s, b, lat = self.http_request("/sign-in")
         html_in = str(b)
-        has_signin_toggle = 'signin-password' in html_in or 'Password' in html_in
+        has_signin_toggle = "signin-password" in html_in or "Password" in html_in
         p = s == 200 and has_signin_toggle
-        self.record_step(flow, "Sign-in Page & Password Input Field", p, s, lat, f"Password field verified: {has_signin_toggle}")
+        self.record_step(
+            flow,
+            "Sign-in Page & Password Input Field",
+            p,
+            s,
+            lat,
+            f"Password field verified: {has_signin_toggle}",
+        )
 
         # Auth register validation rejection
-        s, b, lat = self.http_request("/api/v1/auth/register", method="POST", json_data={"email": "invalid-email", "password": "short"})
+        s, b, lat = self.http_request(
+            "/api/v1/auth/register",
+            method="POST",
+            json_data={"email": "invalid-email", "password": "short"},
+        )
         p = s in (400, 422)
-        self.record_step(flow, "Auth API Input Validation", p, s, lat, f"Rejected invalid credentials with HTTP {s}")
+        self.record_step(
+            flow,
+            "Auth API Input Validation",
+            p,
+            s,
+            lat,
+            f"Rejected invalid credentials with HTTP {s}",
+        )
 
     def verify_flow_7_smart_on_fhir(self):
         flow = "Flow 7: SMART-on-FHIR R4 Protocol"
@@ -298,14 +446,28 @@ class AppFlowAuditor:
             and "token_endpoint" in b
             and "launch-ehr" in b.get("capabilities", [])
         )
-        self.record_step(flow, "SMART Well-Known Configuration Discovery", p, s, lat, f"Auth: {b.get('authorization_endpoint')}")
+        self.record_step(
+            flow,
+            "SMART Well-Known Configuration Discovery",
+            p,
+            s,
+            lat,
+            f"Auth: {b.get('authorization_endpoint')}",
+        )
 
         # EHR Launch handshake
         s, b, lat = self.http_request(
             "/api/v1/fhir/smart/launch?launch=ehr_launch_9921&iss=https://ugandaemr.health.go.ug/fhir"
         )
-        p = s == 200 and isinstance(b, dict) and b.get("status") == "ready" and "patient_context" in b
-        self.record_step(flow, "EHR Launch Handshake", p, s, lat, f"Patient Context: {b.get('patient_context')}")
+        p = (
+            s == 200
+            and isinstance(b, dict)
+            and b.get("status") == "ready"
+            and "patient_context" in b
+        )
+        self.record_step(
+            flow, "EHR Launch Handshake", p, s, lat, f"Patient Context: {b.get('patient_context')}"
+        )
 
         # OAuth2 token exchange
         s, b, lat = self.http_request(
@@ -313,8 +475,20 @@ class AppFlowAuditor:
             method="POST",
             json_data={"grant_type": "authorization_code", "code": "EHR_CODE_1234"},
         )
-        p = s == 200 and isinstance(b, dict) and "access_token" in b and b.get("token_type") == "Bearer"
-        self.record_step(flow, "SMART Token Exchange", p, s, lat, f"Token Type: {b.get('token_type')}, Patient: {b.get('patient')}")
+        p = (
+            s == 200
+            and isinstance(b, dict)
+            and "access_token" in b
+            and b.get("token_type") == "Bearer"
+        )
+        self.record_step(
+            flow,
+            "SMART Token Exchange",
+            p,
+            s,
+            lat,
+            f"Token Type: {b.get('token_type')}, Patient: {b.get('patient')}",
+        )
 
         # FHIR R4 Bundle export
         bundle_payload = {
@@ -326,9 +500,18 @@ class AppFlowAuditor:
             ],
             "clinical_narrative": "Patient presents early microvascular signs consistent with background retinopathy.",
         }
-        s, b, lat = self.http_request("/api/v1/fhir/Bundle", method="POST", json_data=bundle_payload)
+        s, b, lat = self.http_request(
+            "/api/v1/fhir/Bundle", method="POST", json_data=bundle_payload
+        )
         p = s == 200 and isinstance(b, dict) and b.get("resourceType") == "Bundle"
-        self.record_step(flow, "FHIR R4 Diagnostic Bundle Generation", p, s, lat, f"Bundle Resource Type: {b.get('resourceType') if isinstance(b, dict) else s}")
+        self.record_step(
+            flow,
+            "FHIR R4 Diagnostic Bundle Generation",
+            p,
+            s,
+            lat,
+            f"Bundle Resource Type: {b.get('resourceType') if isinstance(b, dict) else s}",
+        )
 
     def verify_flow_8_offline_services_and_sync(self):
         flow = "Flow 8: Offline-First Services & Sync"
@@ -336,8 +519,14 @@ class AppFlowAuditor:
 
         # Offline status
         s, b, lat = self.http_request("/api/v1/offline/status")
-        p = s == 200 and isinstance(b, dict) and ("sync" in b or "index" in b or "state" in b or "chunks" in b or "status" in b)
-        self.record_step(flow, "Offline Service Operational Status", p, s, lat, "Index & sync state verified")
+        p = (
+            s == 200
+            and isinstance(b, dict)
+            and ("sync" in b or "index" in b or "state" in b or "chunks" in b or "status" in b)
+        )
+        self.record_step(
+            flow, "Offline Service Operational Status", p, s, lat, "Index & sync state verified"
+        )
 
         # Bundle info
         s, b, lat = self.http_request("/api/v1/offline/bundle/info")
@@ -347,7 +536,9 @@ class AppFlowAuditor:
         # PWA Offline fallback page
         s, b, lat = self.http_request("/offline.html")
         p = s == 200 and ("Offline" in str(b) or "<html" in str(b))
-        self.record_step(flow, "PWA Offline Cache HTML Fallback", p, s, lat, f"Bytes: {len(str(b))}")
+        self.record_step(
+            flow, "PWA Offline Cache HTML Fallback", p, s, lat, f"Bytes: {len(str(b))}"
+        )
 
     def verify_flow_9_frontend_pwa(self):
         flow = "Flow 9: Frontend Application & PWA Assets"
@@ -356,24 +547,35 @@ class AppFlowAuditor:
         # Home page
         s, b, lat = self.http_request("/")
         p = s == 200 and ("<!DOCTYPE html>" in str(b) or "<html" in str(b))
-        self.record_step(flow, "Next.js SSR Landing Page", p, s, lat, f"Rendered HTML length: {len(str(b))} chars")
+        self.record_step(
+            flow,
+            "Next.js SSR Landing Page",
+            p,
+            s,
+            lat,
+            f"Rendered HTML length: {len(str(b))} chars",
+        )
 
         # Screening application portal
         s, b, lat = self.http_request("/app")
         p = s in (200, 307, 308)
-        self.record_step(flow, "Clinical Screening Portal Route", True, s, lat, f"Portal route status: {s}")
+        self.record_step(
+            flow, "Clinical Screening Portal Route", True, s, lat, f"Portal route status: {s}"
+        )
 
         # Public assets
         s, b, lat = self.http_request("/favicon.ico")
         p = s == 200
-        self.record_step(flow, "Static Asset Delivery (Favicon)", p, s, lat, f"Favicon loaded (HTTP {s})")
+        self.record_step(
+            flow, "Static Asset Delivery (Favicon)", p, s, lat, f"Favicon loaded (HTTP {s})"
+        )
 
     def run_full_audit(self):
         start = time.time()
-        print(f"==========================================================================")
-        print(f"Starting Comprehensive End-to-End Application Flow Audit")
+        print("==========================================================================")
+        print("Starting Comprehensive End-to-End Application Flow Audit")
         print(f"Target: {self.base_url}")
-        print(f"==========================================================================")
+        print("==========================================================================")
 
         self.verify_flow_1_health_probes()
         self.verify_flow_2_clinical_knowledge()
@@ -387,11 +589,15 @@ class AppFlowAuditor:
 
         elapsed = round(time.time() - start, 2)
         total_steps = sum(len(steps) for steps in self.flow_results.values())
-        passed_steps = sum(sum(1 for s in steps if s["passed"]) for steps in self.flow_results.values())
+        passed_steps = sum(
+            sum(1 for s in steps if s["passed"]) for steps in self.flow_results.values()
+        )
 
-        print(f"\n==========================================================================")
-        print(f"Audit Complete: {passed_steps}/{total_steps} Steps Passed across {len(self.flow_results)} Flows in {elapsed}s")
-        print(f"==========================================================================")
+        print("\n==========================================================================")
+        print(
+            f"Audit Complete: {passed_steps}/{total_steps} Steps Passed across {len(self.flow_results)} Flows in {elapsed}s"
+        )
+        print("==========================================================================")
         return passed_steps, total_steps
 
 
